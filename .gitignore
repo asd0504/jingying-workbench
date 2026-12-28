@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.venv-*/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# 模型权重（不进仓库，按需下载并校验）
+models/*
+!models/README.md
+*.pt
+*.pth
+*.onnx
+*.safetensors
+*.bin
+
+# 运行产物与临时文件
+outputs/
+temp/
+*.log
+*.wmproj.json
+*.tmp
+.DS_Store

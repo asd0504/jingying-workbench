@@ -1,0 +1,9 @@
+# 核心依赖（不含 CUDA 版 PyTorch，torch/torchvision 需从 PyTorch CUDA 索引单独安装，见 docs/ARCHITECTURE.md）
+PySide6>=6.8
+numpy>=1.26,<3
+opencv-python-headless>=4.10
+pillow>=10.4
+scipy>=1.13
+einops>=0.8
+platformdirs>=4.2
+psutil>=6.0

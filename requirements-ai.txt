@@ -1,0 +1,5 @@
+# AI 推理依赖：请使用 PyTorch 官方 CUDA 索引安装，而不是默认 PyPI 的 CPU 轮子。
+# 示例（具体版本与 cu12x 索引以安装当天官方可用为准）：
+#   uv pip install --python .venv\Scripts\python.exe torch torchvision --index-url https://download.pytorch.org/whl/cu124
+torch>=2.5
+torchvision>=0.20
