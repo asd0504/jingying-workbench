@@ -24,9 +24,9 @@ def test_workbench_navigation(qtbot) -> None:
     qtbot.addWidget(window)
     window.show()
     qtbot.wait(100)
-    assert window.nav_buttons and len(window.nav_buttons) == 9
-    assert window.pages.count() == 9
-    titles = ["去水印", "快速高清", "格式转换", "分离音视频", "AI 换装", "文稿净化", "批量处理", "设置与模型", "API 与 MCP"]
+    assert window.nav_buttons and len(window.nav_buttons) == 10
+    assert window.pages.count() == 10
+    titles = ["去水印", "快速高清", "格式转换", "分离音视频", "AI 换装", "文稿净化", "批量处理", "小组联动", "设置与模型", "API 与 MCP"]
     for i, btn in enumerate(window.nav_buttons):
         qtbot.mouseClick(btn, Qt.MouseButton.LeftButton)
         assert window.pages.currentIndex() == i
@@ -38,8 +38,9 @@ def test_workbench_navigation(qtbot) -> None:
     assert window.outfit_page is window.pages.widget(4)
     assert window.doc_page is window.pages.widget(5)
     assert window.batch_page is window.pages.widget(6)
-    assert window.settings_page is window.pages.widget(7)
-    assert window.api_page is window.pages.widget(8)
+    assert window.group_page is window.pages.widget(7)
+    assert window.settings_page is window.pages.widget(8)
+    assert window.api_page is window.pages.widget(9)
     window.close()
 
 
@@ -197,8 +198,8 @@ def test_gui_theme_switch_and_api_page(qtbot, tmp_path: Path, monkeypatch) -> No
 
         # API 页面：预设、保存配置（Key 不落盘）、MCP 自检
         api = window.api_page
-        window.nav_buttons[8].click()
-        assert window.pages.currentIndex() == 8
+        window.nav_buttons[9].click()
+        assert window.pages.currentIndex() == 9
         api.provider_combo.setCurrentIndex(1)
         assert "openai.com" in api.base_edit.text()
         api.base_edit.setText("https://example.com/v1")

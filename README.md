@@ -2,7 +2,7 @@
 
 本地优先的 Windows 桌面软件（Python 3.12 + PySide6 + PyTorch CUDA + FFmpeg），用于处理自己拥有版权或已获授权的图片 / 视频 / 文稿素材。
 
-> 当前阶段：**v0.5.0 · 九模块离线工作台**（去水印 / 快速高清 / 格式转换 / 分离音视频 / AI 换装 / 文稿净化 / 批量处理 / 设置与模型 / API 与 MCP），含六套主题、最近文件、全局拖放分派、单实例唤起与 `.jingying.json` 工程预设。架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，工作记忆见 [PROJECT.md](PROJECT.md)，在线+离线方案见 [docs/ONLINE_OFFLINE_PLAN.md](docs/ONLINE_OFFLINE_PLAN.md)，MCP 接入见 [docs/MCP_PLUGIN.md](docs/MCP_PLUGIN.md)，打包见 [docs/PACKAGING.md](docs/PACKAGING.md)。
+> 当前阶段：**v0.6.0 · 十模块离线工作台**（去水印 / 快速高清 / 格式转换 / 分离音视频 / AI 换装 / 文稿净化 / 批量处理 / 小组联动 / 设置与模型 / API 与 MCP），含六套主题、最近文件、全局拖放分派、单实例唤起与 `.jingying.json` 工程预设。架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，工作记忆见 [PROJECT.md](PROJECT.md)，在线+离线方案见 [docs/ONLINE_OFFLINE_PLAN.md](docs/ONLINE_OFFLINE_PLAN.md)，MCP 接入见 [docs/MCP_PLUGIN.md](docs/MCP_PLUGIN.md)，打包见 [docs/PACKAGING.md](docs/PACKAGING.md)。
 
 ## 已实现功能（左侧导航）
 
@@ -15,10 +15,13 @@
 | **AI 换装** | **仅限 AI 生成图**（须勾选确认；自动检测 SD/ComfyUI/Midjourney/即梦等元数据线索）；画笔/矩形蒙版 + 服装描述，本地 SD1.5 Inpainting 重绘衣物，蒙版外保持原图 | `app/engines/outfit.py` |
 | **文稿净化** | 一个模块合并输出：①格式修正（中文标点/空格/不可见字符/标准 DOCX 排版）②去 AI 格式与水印（Markdown 标记、Emoji、AI 声明/标签、页眉页脚水印/图片）；支持 `.docx/.txt/.md` 输入，输出 `.docx/.txt` | `app/engines/doc_clean.py` |
 | **批量处理** | 多文件 / 递归文件夹队列；工作流：快速高清、格式转换、文稿净化、分离音视频，以及固定串联预设「图片高清 1080p → WebP」「文稿净化 → HTML」；支持暂停（当前文件完成后）/取消/失败项重试、逐条状态与错误原因、统一输出目录与一键打开；`.jingying.json` 工程保存文件清单/工作流/参数/输出目录 | `app/engines/batch.py`、`batch_page.py` |
+| **小组联动** | 发起局域网小组：显示局域网地址 + 6 位房间码；同一 Wi‑Fi 的手机/电脑用浏览器加入、选分工、拖拽上传素材（支持批量处理全部格式，默认单文件上限 2 GB）；发起端查看成员并调整其分工，把上传文件分配给成员并指定功能（去水印/快速高清/格式转换/文稿净化/文稿→HTML/分离音视频/高清→WebP/AI 换装/质检整理）；自动任务一键处理并把结果回传给成员下载，人工任务可在对应功能页打开或手动标记完成；会话持久化到 `outputs/group_session/` | `app/engines/group.py`、`group_page.py` |
 | **设置与模型** | 查看运行环境（版本/GPU/FFmpeg/模型目录）；LaMa 与 SD1.5 模型状态检查、SHA256 校验/修复与按需下载（带进度/取消）；临时目录设置（立即 + 下次启动生效）；导出一键诊断信息文本 | `app/engines/model_manager.py`、`settings_page.py` |
 | **API 与 MCP** | 配置 OpenAI 兼容 Base URL / 模型 / API Key（Key 存 Windows 凭据管理器），测试连接与对话；把工作台能力作为 **MCP 插件**（`python -m app.mcp_server`，8 个工具）提供给外部 AI 客户端 | `app/engines/api_settings.py`、`app/mcp_server.py` |
 
 **界面与效率（v0.5.0）**：六套主题（极简白/奶油杏/雾霭蓝/森屿绿/暮霞紫/静夜黑）并补齐表格/菜单样式；左侧「最近文件」菜单（最多 8 条，QSettings 记忆）；单个图片/视频/音频/文稿/GIF 拖入自动分派到对应页面，多个文件或文件夹拖入直接进入批量队列；各任务页完成后可「打开输出位置」；重复双击快捷方式只保留一个实例并唤起已有窗口。GIF 动图统一按视频处理（格式转换/快速高清/批量不再当静态图）。
+
+**小组联动（v0.6.0）**：联动服务使用 Python 标准库 HTTP 服务，不依赖外网或云服务；默认目录 `outputs/group_session/`（`session.json`、`uploads/`、`outputs/`），可在页面更换保存目录；成员页面无需安装软件，手机浏览器也可上传并查看分工任务/下载结果。首次启动如弹出 Windows 防火墙提示，请允许 Python 访问专用网络，其他设备才能访问。
 
 **界面主题（左下角切换，自动记忆）**：极简白（清爽蓝白，默认）、奶油杏（暖纸感 + 焦糖棕）、雾霭蓝（低饱和雾灰蓝）、森屿绿（鼠尾草 + 松石绿）、暮霞紫（丁香紫柔雾感）、静夜黑（深空蓝黑暗色模式）。
 
@@ -88,12 +91,13 @@ $env:QT_QPA_PLATFORM='offscreen'
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-当前测试覆盖（全量 45 例）：
+当前测试覆盖（全量 50 例）：
 - 旧基线 8 例：图片/视频去水印引擎与 GUI 全流程；
 - 工作台引擎 10 例：格式转换、快速高清、分离音视频、文稿净化（TXT/DOCX/水印剥离/排版）、AI 换装门禁与真实 SD1.5 生成（模型缺失自动跳过）；
-- 工作台 GUI 6 例：九页导航、格式转换（图片与文稿）、快速高清自定义倍率、分离音视频、文稿净化预览/导出、AI 换装门禁、六主题切换与 API 页面；
+- 工作台 GUI 6 例：十页导航、格式转换（图片与文稿）、快速高清自定义倍率、分离音视频、文稿净化预览/导出、AI 换装门禁、六主题切换与 API 页面；
 - v0.4.0 8 例：视频新格式转换、文稿全格式互转、六套主题样式、主题应用、API 配置/模拟 HTTP、MCP 协议与工具、MCP stdio 子进程自检；
-- v0.5.0 新增 13 例：GIF 动图转 MP4、批量高清与预设串联（含短边已达标跳过放大）、混合工作流与单文件失败隔离、暂停/取消/重试、目录递归收集、模型状态/下载进度/取消（模拟下载）、最近文件、设置页诊断与临时目录、批量页端到端/工程保存恢复/失败重试、全局拖放分派/最近菜单/主题表格样式。
+- v0.5.0 13 例：GIF 动图转 MP4、批量高清与预设串联（含短边已达标跳过放大）、混合工作流与单文件失败隔离、暂停/取消/重试、目录递归收集、模型状态/下载进度/取消（模拟下载）、最近文件、设置页诊断与临时目录、批量页端到端/工程保存恢复/失败重试、全局拖放分派/最近菜单/主题表格样式；
+- v0.6.0 新增 5 例：小组会话存储/加入/分工/权限/持久化、局域网 HTTP 加入/上传/路径穿越防护/格式与空文件校验/原文件与结果下载/人工与自动任务流、上传大小上限 413、自动任务失败隔离与重试、小组联动页 GUI 端到端（启动服务→浏览器加入上传→调整分工→分配→自动处理→送入批量）。
 
 ## 当前限制与后续路线
 
@@ -105,6 +109,7 @@ $env:QT_QPA_PLATFORM='offscreen'
 - **文稿**：`.docx/.txt/.md/.html/.htm/.rtf` 互转（输出 DOCX/TXT/MD/HTML/RTF）；形状/图片/批注/旧版 `.doc` 不保留；RTF→其他格式只提取纯文本（标题会降级为正文）；不处理旧版 `.doc`。
 - 在线 API：已实现 **OpenAI 兼容对话接口的配置、连通性测试与文本对话**；图片/视频类在线生成（在线换装、云端超分等）尚未接入，见 `docs/ONLINE_OFFLINE_PLAN.md`。
 - MCP 插件：本地 stdio 服务器，默认需要本机 Python 环境（`.venv`），不随 GUI 打包成单文件 exe。
+- **小组联动**：仅面向同一可信局域网（HTTP，无 TLS/账号体系，靠 6 位房间码限制加入）；默认保存目录在项目 `outputs/group_session/`；自动任务复用批量引擎的 6 个工作流，去水印与 AI 换装不在浏览器内运行，需在发起端功能页人工处理；成员手动更新状态仅限分配给本人的非自动任务。
 - 去马赛克（Real-ESRGAN / CodeFormer）、隐私打码、OCR 自动选区、移动水印关键帧跟踪、HD/转换前后对比、文稿差异高亮、长视频断点续跑尚未实现；**Windows 打包脚本已提供（`scripts/build_windows.ps1`、`docs/PACKAGING.md`），但本机尚未安装 PyInstaller，安装包尚未实际构建验证**。
 - 本机 GPU 为 RTX 4050 Laptop 6GB；依赖、缓存、模型和临时文件放在 `J:` 盘（C 盘空间紧张）。
 
@@ -125,6 +130,6 @@ app/main.py                  GUI 入口
 app/ui/                      PySide6 界面（主窗口、画布、主题、功能页）
 app/cli.py                   命令行入口
 app/mcp_server.py            MCP Server（stdio JSON-RPC 2.0）
-app/engines/                 去水印、快速高清、转换、文稿转换/净化、API 设置等引擎
-tests/                       自动化测试
+app/engines/                 去水印、快速高清、转换、文稿转换/净化、小组联动、API 设置等引擎
+tests/                       自动化测试（含 test_v060.py 小组联动）
 ```

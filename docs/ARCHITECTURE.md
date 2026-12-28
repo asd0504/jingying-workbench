@@ -483,7 +483,7 @@ MainWindow 左侧新增「界面主题」下拉（QSettings `JingYing/JingYingWo
 ### 12.5 MCP 插件（mcp_server.py）
 
 - 传输：stdio，每行一条 JSON-RPC 2.0；`stdout` 只写协议消息，日志走 `stderr`；支持批量消息。
-- 方法：`initialize`（回显客户端 protocolVersion，声明 tools 能力，serverInfo `jingying-studio` v0.5.0）、`ping`、`tools/list`、`tools/call`、`resources/list`/`prompts/list` 空列表；未知方法 `-32601`；通知无 id 不回复。
+- 方法：`initialize`（回显客户端 protocolVersion，声明 tools 能力，serverInfo `jingying-studio` v0.6.0）、`ping`、`tools/list`、`tools/call`、`resources/list`/`prompts/list` 空列表；未知方法 `-32601`；通知无 id 不回复。
 - 8 个工具：`watermark_image`、`watermark_video`、`quick_hd`、`convert_media`、`split_av`、`clean_document`、`api_chat`、`list_capabilities`；工具异常封装为 `result.isError=true`，服务不崩。
 - 外部启动：`<项目>\.venv\Scripts\python.exe -m app.mcp_server`，`cwd=项目根`；GUI「API 与 MCP」可复制配置、另存 `mcp.json`、自检工具列表。
 - 安全边界：不暴露 AI 换装（保留仅限 AI 图的人工确认门禁）；不提供任意命令执行；`api_chat` 不回显 Key。
@@ -558,3 +558,80 @@ tests/test_v050.py             v0.5.0 新增 13 例测试
 - **安装包未实际构建**：`.venv` 中无 PyInstaller，只提供 `scripts/build_windows.ps1` 与 `docs/PACKAGING.md`；模型目录、FFmpeg 与打包体积需首次构建后核对。
 - 在线 AI 图像能力仍按用户要求暂不做。
 - 去马赛克、隐私打码、OCR 自动选区、移动水印跟踪、HD/转换前后对比、文稿差异高亮、长视频断点续跑仍待后续实现。
+
+---
+
+## 14. v0.6.0 小组联动与同网络文件上传（2026-12-28）
+
+### 14.1 新增结构
+
+```
+app/engines/group.py           小组会话存储（GroupStore）、局域网 HTTP 服务（GroupServer / _GroupHandler）、
+                               浏览器成员页（client_html 内嵌 HTML/CSS/JS）、自动任务执行（process_auto_tasks）
+app/ui/pages/group_page.py     小组联动页（GroupPage + GroupWorker QThread）
+tests/test_v060.py             v0.6.0 新增 5 例测试
+```
+
+主窗口导航扩展为 10 页：去水印(0)、快速高清(1)、格式转换(2)、分离音视频(3)、AI 换装(4)、文稿净化(5)、批量处理(6)、**小组联动(7)**、设置与模型(8)、API 与 MCP(9)；`MainWindow.closeEvent` 会调用 `group_page.shutdown()` 停止定时器、处理线程与本地 HTTP 服务。
+
+### 14.2 会话存储（GroupStore）
+
+- 目录结构：`<session_dir>/session.json`、`uploads/`、`outputs/`；默认 `PROJECT_ROOT/outputs/group_session`（gitignored），GUI 可更换。
+- `session.json` 字段：`version/session_id/name/room_code/created_at/members/uploads`；成员 `{id,name,function,joined_at}`；上传 `{id,name,size,uploader_id,stored,uploaded_at,task,history}`；任务 `{id,assignee_id,function,status,message,output,created_at,updated_at}`。
+- 线程安全：全部读写由 `RLock` 保护；每次变更用临时文件 + `os.replace` 原子写回 `session.json`。
+- 房间码：6 位大写字母数字（排除 `0/O/1/I` 易混字符），随会话持久化。
+- 成员：同名重复加入返回原成员（不覆盖发起端已调整的分工）；`update_member_function` 供发起端调整成员分工。
+- 上传：`allocate_stored_name` 校验后缀属于 `ALL_INPUT_SUFFIXES` 并生成 `随机前缀_安全文件名`；`sanitize_upload_name` 去掉 `/ \` 路径与控制字符，限制长度；`upload_path` / `output_path` 用 `_resolve_inside` 做目录逃逸校验。
+- 任务历史：重新分配时旧任务并入 `history`（最多保留最近 20 条），`upload.task` 为最新任务。
+
+### 14.3 分工功能表（GROUP_FUNCTIONS）
+
+| 功能 id | 显示名 | 自动 | 工作流 / 页面 |
+| --- | --- | --- | --- |
+| `upload` | 素材上传 / 整理 | 否 | 无 |
+| `watermark` | 去水印（人工框选） | 否 | 去水印页(0) |
+| `hd` | 快速高清 | 是 | `hd` |
+| `convert` | 格式转换 | 是 | `convert` |
+| `doc_clean` | 文稿净化 | 是 | `doc_clean` |
+| `doc_html` | 文稿净化 → HTML | 是 | `doc_html` |
+| `av_split` | 分离音视频 | 是 | `av_split` |
+| `hd_webp` | 图片高清 → WebP | 是 | `hd_webp` |
+| `outfit` | AI 换装（仅 AI 图） | 否 | AI 换装页(4) |
+| `review` | 质检 / 整理 | 否 | 无 |
+
+### 14.4 局域网 HTTP 服务（GroupServer / _GroupHandler）
+
+- 实现：标准库 `ThreadingHTTPServer` + `BaseHTTPRequestHandler`（daemon 线程，无新增第三方依赖），默认绑定 `0.0.0.0:8765`（端口 0 自动选择空闲端口），`get_lan_ip()` 通过 UDP 路由探测/主机名解析得到局域网 IPv4，地址形如 `http://<ip>:<port>/?room=<房间码>`。
+- 房间校验：状态、下载、上传、加入、任务状态接口均要求 `room` 参数（或 `X-Room-Code` 头），不匹配返回 403。
+- 路由：
+  - `GET /`：内嵌成员页，服务端注入功能列表、允许后缀与单文件上限（MB）；
+  - `GET /api/state`：返回会话快照（成员、上传、任务、统计、功能表），不含主机本地路径与房间码；
+  - `GET /api/download?upload_id=&kind=source|output`：流式下载原文件或处理结果，`Content-Disposition` 带 UTF-8 文件名；
+  - `POST /api/join`：`{room,name,function}` → 成员记录；
+  - `POST /api/upload?member_id=&filename=`：请求体为原始文件字节（非 multipart），校验房间、成员、后缀与 `Content-Length`（默认上限 2 GB，超限 413），分块写入 `.part` 后 `os.replace` 到最终文件，失败清理临时文件；
+  - `POST /api/task/status`：`{room,upload_id,member_id,status}`，仅允许把分配给本人的非自动任务标记为 `running`/`done`，其他返回 403/400；自动任务状态只由发起端更新。
+- 浏览器成员页：纯 HTML/CSS/JS（无外网 CDN），支持输入房间码与名字加入、选择分工、拖拽/多选文件上传与进度条、成员列表、任务状态（自动刷新 2 秒）、下载原文件/处理结果、人工任务开始/完成；使用 `localStorage` 记忆房间与成员身份。
+- 安全边界：房间码为弱门禁（同局域网共享）；不提供删除、任意路径读取或成员管理接口；上传类型白名单、单文件大小限制、文件名安全化、目录逃逸校验；HTTP 明文，仅适合可信局域网。
+
+### 14.5 自动任务执行（process_auto_tasks）
+
+- 取出 `runnable_auto_items()`（自动功能且状态为 `pending`/`failed`，即失败项自动成为重试对象）；
+- 顺序调用 `run_workflow(input_path, workflow, output_dir=store.outputs_dir, cancel_event=...)`，任务状态 `pending → running → done/failed`，输出相对路径写入 `task.output`；
+- 单个任务失败记录 `message` 并继续其他任务；`CancelledError` 时当前任务回退 `pending`（消息“已取消”）并停止剩余任务；
+- 进度回调统一为 `(done_units, total_units, msg)`（每任务 100 单位），供 `GroupWorker.progress` 驱动 GUI 进度条；
+- 不修改上传的原文件，结果统一写入 `outputs/`（重名自动追加序号）。
+
+### 14.6 小组联动页（GroupPage）
+
+- 左侧：素材任务表（文件/上传者/负责成员/功能/状态/输出或说明）、分配栏（负责成员下拉 + 功能下拉 + 分配所选文件）、操作栏（处理待处理任务 / 取消处理 / 手动标记完成 / 在功能页打开 / 送入批量处理 / 打开上传目录）、进度条与状态。
+- 右侧：小组名称、监听端口（0=自动分配）、保存目录、启动/停止服务、局域网地址（只读）、复制地址、本机打开页面、房间码、成员与分工表（可调整所选成员分工）。
+- 轮询：`QTimer` 每 1 秒调用 `store.snapshot()`，成员/上传签名变化时才重建表格，保留当前选中项；自动任务在 `GroupWorker(QThread)` 中运行，关闭窗口时取消并停止服务。
+- 与其它模块联动：「在功能页打开」按任务功能载入去水印页 / AI 换装页，或在资源管理器定位文件；「送入批量处理」把所选文件加入批量队列并切到对应工作流。
+- 启动时若默认/所选保存目录已有 `session.json`，自动沿用其中小组名称；停止服务不删除会话记录与上传/输出文件。
+
+### 14.7 测试与版本
+
+- `tests/test_v060.py` 5 例：会话存储/分工/权限/持久化；HTTP 加入/上传/路径穿越/格式与空文件校验/下载/人工与自动流程；413 大小上限（仅请求头）；自动任务失败隔离与重试；小组联动页 GUI 端到端。
+- 同步更新 `tests/test_workbench_gui.py`（10 页导航、API 索引 9）与 `tests/test_v050.py`（设置页索引 8、诊断版本 0.6.0）。
+- 版本：`app/__init__.py`、`pyproject.toml`、`app/mcp_server.py::SERVER_VERSION`、`docs/MCP_PLUGIN.md` 更新为 `0.6.0`。
+- 已知未验证 / 限制：未做真机跨设备局域网实测（需 Windows 防火墙允许 Python 访问专用网络）；无 TLS/账号体系；打包安装包仍未实际构建。

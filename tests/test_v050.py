@@ -264,14 +264,14 @@ def test_settings_page_status_diagnostics_and_temp_dir(qtbot, tmp_path: Path, mo
     win.show()
     qtbot.wait(50)
     sp = win.settings_page
-    win.nav_buttons[7].click()
+    win.nav_buttons[8].click()
     assert "净影 · 设置与模型" in win.windowTitle()
     assert "需要处理" in sp._status_labels["lama"].text()
     assert "13" in sp._status_labels["sd15-inpaint"].text() or "缺失" in sp._status_labels["sd15-inpaint"].text()
     diag = tmp_path / "diag.txt"
     out = sp.export_diagnostics(diag)
     text = Path(out).read_text(encoding="utf-8")
-    assert "净影工作台诊断信息" in text and "版本：0.5.0" in text and "LaMa 去水印模型" in text and "FFmpeg" in text
+    assert "净影工作台诊断信息" in text and "版本：0.6.0" in text and "LaMa 去水印模型" in text and "FFmpeg" in text
 
     # 临时目录保存：写 env / tempfile.tempdir / QSettings
     class FakeSettings:

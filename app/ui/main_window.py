@@ -54,6 +54,7 @@ from app.ui.pages.av_page import AvSplitPage
 from app.ui.pages.batch_page import BatchPage
 from app.ui.pages.convert_page import ConvertPage
 from app.ui.pages.doc_page import DocCleanPage
+from app.ui.pages.group_page import GroupPage
 from app.ui.pages.hd_page import QuickHdPage
 from app.ui.pages.outfit_page import OutfitPage
 from app.ui.pages.shared import open_in_explorer
@@ -134,7 +135,7 @@ class MainWindow(QMainWindow):
         self.nav_buttons: list[QPushButton] = []
         self._page_titles = [
             "去水印", "快速高清", "格式转换", "分离音视频", "AI 换装", "文稿净化",
-            "批量处理", "设置与模型", "API 与 MCP",
+            "批量处理", "小组联动", "设置与模型", "API 与 MCP",
         ]
         nav_tips = [
             "图片 / 视频去水印",
@@ -144,6 +145,7 @@ class MainWindow(QMainWindow):
             "仅限 AI 生成图的服装局部重绘",
             "格式修正 + 去 AI 格式与水印",
             "多文件 / 文件夹队列、暂停取消重试与工程预设",
+            "局域网小组分工与同网络文件上传",
             "模型校验下载、临时目录与运行诊断",
             "接入 OpenAI 兼容 API 与 MCP 插件",
         ]
@@ -411,11 +413,12 @@ class MainWindow(QMainWindow):
         self.outfit_page = OutfitPage(self)
         self.doc_page = DocCleanPage(self)
         self.batch_page = BatchPage(self)
+        self.group_page = GroupPage(self)
         self.settings_page = SettingsPage(self)
         self.api_page = ApiPage(self)
         for page in (
             self.hd_page, self.convert_page, self.av_page, self.outfit_page, self.doc_page,
-            self.batch_page, self.settings_page, self.api_page,
+            self.batch_page, self.group_page, self.settings_page, self.api_page,
         ):
             self.pages.addWidget(page)
         self.nav_buttons[0].setChecked(True)
@@ -1042,7 +1045,7 @@ class MainWindow(QMainWindow):
                 self._worker.wait(1000)
         for page in (
             self.hd_page, self.convert_page, self.av_page, self.outfit_page, self.doc_page,
-            self.batch_page, self.settings_page, self.api_page,
+            self.batch_page, self.group_page, self.settings_page, self.api_page,
         ):
             try:
                 page.shutdown()

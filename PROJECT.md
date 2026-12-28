@@ -4,7 +4,7 @@
 
 - 项目路径：`J:\dev\watermark-mosaic-studio`
 - 项目代号：净影，Windows 本地优先桌面工作台
-- 当前版本：v0.5.0（九模块离线工作台：去水印 / 快速高清 / 格式转换 / 分离音视频 / AI 换装 / 文稿净化 / 批量处理 / 设置与模型 / API 与 MCP；六套主题）
+- 当前版本：v0.6.0（十模块离线工作台：去水印 / 快速高清 / 格式转换 / 分离音视频 / AI 换装 / 文稿净化 / 批量处理 / 小组联动 / 设置与模型 / API 与 MCP；六套主题）
 - 最后更新：2026-12-28
 
 ## 当前状态
@@ -18,6 +18,7 @@
 - [x] 在线+离线双模式方案文档：`docs/ONLINE_OFFLINE_PLAN.md`（仅方案，Provider/API Key/双模式 UI 尚未实现；httpx/keyring 已装预留）
 - [x] v0.4.0（2026-12-28）：格式转换扩展视频常用输出（M4V/FLV/WMV/MPG/TS）与文稿转换模块 `doc_convert.py`（DOCX/TXT/MD/HTML/RTF 互转）；六套主题（`theme_tokens.py`/`theme.py`，QSettings 记忆）；「API 与 MCP」页（OpenAI 兼容配置、keyring 存 Key、连接测试/对话、MCP 配置复制/另存/自检）；`app/mcp_server.py`（stdio JSON-RPC，8 工具）；CLI `api` 子命令；`docs/MCP_PLUGIN.md` 与 `mcp.json.example`
 - [x] v0.5.0（2026-12-28，按上一轮建议完成离线优化，**先不做在线内容**）：批量任务队列与 `.jingying.json` 工程（`batch.py`、`batch_page.py`，6 工作流含 `hd_webp`、`doc_html` 预设）；全局拖放分派与「最近文件」（`recent.py`、`prefs.py`）；单实例唤醒（`main.py` QLockFile + QLocalSocket/Server）；GIF 按视频处理（`media_kind` 优先 `.gif`）；模型状态检查/校验/按需下载带进度取消（`model_manager.py`、`download_models.py` 进度回调）；「设置与模型」页（模型管理、临时目录、诊断导出）；各任务页「打开输出位置」与最新表格/菜单 QSS；打包脚本与说明（`scripts/build_windows.ps1`、`docs/PACKAGING.md`，**未实际构建**）；`tests/test_v050.py` 13 例
+- [x] v0.6.0（2026-12-28）：新增「小组联动」模块（`app/engines/group.py`、`app/ui/pages/group_page.py`）：局域网 HTTP 服务 + 浏览器成员页（房间码加入、选分工、拖拽/多文件上传、任务板、原文件/结果下载）；成员分工与调整；上传文件可分配成员 + 10 种功能（去水印/快速高清/格式转换/文稿净化/文稿→HTML/分离音视频/高清→WebP/AI 换装/质检整理/上传整理）；自动任务复用 `run_workflow` 顺序处理并可重试/取消，人工任务在对应功能页打开或手动标记完成；会话持久化到 `outputs/group_session/`（`session.json`、`uploads/`、`outputs/`）；导航变为 10 页（小组联动在索引 7，设置与模型 8，API 与 MCP 9）；`tests/test_v060.py` 5 例；版本号统一 0.6.0
 - [ ] 在线图像类 AI（在线换装、云端超分/去水印）尚未接入：目前 API 仅覆盖文本对话与连通性测试（用户明确先不做在线内容）
 - [x] 每半小时进度报告定时任务：用户已取消并已删除
 - [ ] M2（增强）：移动水印关键帧跟踪、ProPainter 精细引擎（批量图片队列/工程文件已由 v0.5.0 的批量页覆盖）
@@ -41,6 +42,9 @@
 - v0.5.0 单实例：第二个实例只做 `QLockFile(C:\Users\chuqi\.jingying_workbench.lock)` + QLocalSocket 通知，不加载重型模块；首个实例监听名称 `JingYingWorkbenchSingleInstance-v1`，收到连接后唤起窗口；`JINGYING_MULTI_INSTANCE=1` 可跳过检查调试。
 - v0.5.0 QSettings：`QSettings("JingYing","JingYingWorkbench")`，keys `theme`、`recentFiles`、`tempDir`；临时目录修改同时写 env TMP/TEMP、`tempfile.tempdir` 与下次启动读取。
 - v0.5.0 打包：仅提供 PyInstaller onedir 脚本与说明，因 `.venv` 未装 PyInstaller 且体积大未执行构建；NSIS 已有，但 `.nsi` 脚本未写。
+- v0.6.0 小组联动：纯标准库 `ThreadingHTTPServer`，绑定 `0.0.0.0`（默认端口 8765，0=自动分配）；6 位房间码（排除易混字符）；成员页内嵌 HTML/JS/CSS，无外网资源；上传为原始请求体（`Content-Length` + `?filename=`），不解析 multipart，流式写入 `.part` 再原子替换，默认单文件上限 2 GB；上传文件名去路径/控制字符并加随机前缀；仅允许 `ALL_INPUT_SUFFIXES`；下载仅通过 `upload_id` + `kind=source|output` 且校验路径在会话目录内。
+- v0.6.0 任务与权限：每个上传保存最新任务 + 最近 20 条 history；任务状态 pending/running/done/failed；自动任务（`auto=True`）只能由发起端 `process_auto_tasks` 处理，成员 HTTP 更新会被拒绝；人工任务仅分配给本人的成员可通过 HTTP 标 running/done，发起端可手动标完成；自动任务失败不中断其他任务，可再次点击「处理待处理任务」重试（runnable 含 pending/failed）。
+- v0.6.0 保存目录：默认 `J:\dev\watermark-mosaic-studio\outputs\group_session`（gitignored），GUI 可更换；启动时若目录已有 `session.json` 则沿用其中小组名称；停止服务不删除会话记录与文件。
 
 ## 本机环境（实测）
 
@@ -90,15 +94,15 @@
   - `app/mcp_server.py`（v0.4.0）：stdio MCP Server，8 工具；`app/ui/pages/api_page.py`：API 与 MCP 页
   - `app/ui/theme_tokens.py` + `app/ui/theme.py`（v0.4.0）：6 套主题 token 与 QSS 生成、`apply_theme()`；左下角主题下拉，QSettings 记忆
   - `app/ui/worker.py`：通用 `Worker(QThread)`（progress/succeeded/failed）
-  - `app/ui/pages/`：`shared.py`（BaseTaskPage/MainCard/SideCard）、`hd_page.py`、`convert_page.py`、`av_page.py`、`doc_page.py`、`outfit_page.py`、`batch_page.py`（v0.5.0）、`settings_page.py`（v0.5.0）、`api_page.py`
+  - `app/ui/pages/`：`shared.py`（BaseTaskPage/MainCard/SideCard）、`hd_page.py`、`convert_page.py`、`av_page.py`、`doc_page.py`、`outfit_page.py`、`batch_page.py`（v0.5.0）、`group_page.py`（v0.6.0 小组联动）、`settings_page.py`（v0.5.0）、`api_page.py`
   - `app/ui/recent.py` + `app/ui/prefs.py`（v0.5.0）：最近文件（最多 8 条）与启动临时目录偏好
-  - `app/engines/batch.py`、`app/engines/model_manager.py`（v0.5.0）、`scripts/__init__.py`
+  - `app/engines/batch.py`、`app/engines/group.py`（v0.6.0）、`app/engines/model_manager.py`（v0.5.0）、`scripts/__init__.py`
   - `scripts/launch_gui.vbs`、`scripts/build_windows.ps1`、`docs/PACKAGING.md`（打包脚本未验证）
   - `app/ui/canvas.py`：矩形/画笔/橡皮擦、撤销、覆盖层、视频多矩形
-  - `app/ui/main_window.py`：左侧导航 9 模块 + 最近文件按钮 + QStackedWidget + 主题下拉；全局拖放分派（单文件→对应页，多文件/文件夹→批量页）；保留去水印测试属性；`closeEvent` 关闭所有页任务
+  - `app/ui/main_window.py`：左侧导航 10 模块 + 最近文件按钮 + QStackedWidget + 主题下拉；全局拖放分派（单文件→对应页，多文件/文件夹→批量页）；保留去水印测试属性；`closeEvent` 关闭所有页任务（含小组联动服务）
   - `app/main.py`（v0.5.0）：单实例锁前置检查 + QLocalServer 唤醒已有窗口 + `apply_saved_temp_dir()`
   - `app/cli.py`：命令行（image/video/info/convert/hd/split/doc/api）
-- 测试：`tests/`（旧 8 例 + `test_workbench.py` 10 例 + `test_workbench_gui.py` 6 例 + `test_v040.py` 8 例 + `test_v050.py` 13 例；v0.5.0 全量 `45 passed` 以实际运行记录为准）
+- 测试：`tests/`（旧 8 例 + `test_workbench.py` 10 例 + `test_workbench_gui.py` 6 例 + `test_v040.py` 8 例 + `test_v050.py` 13 例 + `test_v060.py` 5 例；v0.6.0 全量 `50 passed` 以实际运行记录为准）
 
 ## 实测记录（2026-12-28）
 
@@ -112,6 +116,7 @@
 - 文稿净化实测：`ONLINE_OFFLINE_PLAN.md` 净化输出 txt 13,076 bytes、docx 43,528 bytes；Markdown/AI 标记 152 处、排版/标点修正 26 处；DOCX 标题级别保留，重建文档无原页眉/页脚/图片。
 - SD1.5 换装实测：RTX 4050 6GB，512px/8 步首次 26.9s（含加载，峰值 2221MB），已加载 512px/8 步 2.5s，768px/24 步 ~10–20s；合成图输出正常保存。
 - v0.5.0 实测（2026-12-28）：全量 pytest **45 passed, 5 warnings in 78.25s**（含新增批量失败/重试 GUI 测试）；快捷方式连续启动两次实测 first=2、after_second=2 进程、窗口=1（未新增进程）；诊断导出写入 `outputs/diagnostics/`；临时目录设置已实测写入并恢复；PyInstaller 未安装，打包未实际构建。
+- v0.6.0 实测（2026-12-28）：全量 pytest **50 passed, 5 warnings in 93.18s**（含新增 `test_v060.py` 5 例）；小组联动页 GUI 端到端通过（启动临时端口 → HTTP 加入/上传 → 调整成员分工 → 分配格式转换 → 自动处理完成 → 送入批量）；未做真机跨设备局域网实测（依赖 Windows 防火墙允许 Python 专用网络）。
 
 ## 变更记录
 
@@ -121,3 +126,4 @@
 - 2026-12-28：v0.3.0 工作台落地：新增 `convert/quick_hd/av_split/doc_clean/outfit` 引擎、`common.py`、5 个功能页 + `Worker`、左侧 6 模块导航、CLI 4 个子命令；安装 python-docx/lxml/diffusers/transformers/accelerate/safetensors；下载并校验 SD1.5 Inpainting 13 文件；编写 `docs/WORKBENCH_PLAN.md`、`docs/ONLINE_OFFLINE_PLAN.md`；新增 14 个自动化测试（引擎 10 + GUI 4），修复自定义倍率被默认短边覆盖、CUDA attention slicing 过慢、crf 忽略、文件不存在报错不统一、中文括号与半角标点空格、章节序号空格等问题；README/models/ARCHITECTURE 同步。状态：六模块可用，在线模式待接 Provider。
 - 2026-12-28：v0.4.0：新增视频输出格式 M4V/FLV/WMV/MPG/TS 与 `doc_convert.py`（DOCX/TXT/MD/HTML/RTF 互转，接入 convert_file 与格式转换页）；新增 6 套主题（极简白/奶油杏/雾霭蓝/森屿绿/暮霞紫/静夜黑）与左下角主题切换、QSettings 记忆；新增 `api_settings.py`、`api_page.py`、`mcp_server.py`（stdio，8 工具）、CLI `api` 子命令、`docs/MCP_PLUGIN.md`、`mcp.json.example`；新增 `tests/test_v040.py` 8 例，GUI 测试更新为 7 页并加主题/API 页 1 例；原生截图验证六主题与深色各页。状态：功能已落地，在线图像类 AI（在线换装/云端超分）仍待接。
 - 2026-12-28：v0.5.0（离线优化，先不做在线）：新增批量任务队列/预设工作流与 `.jingying.json` 工程页；最近文件、全局拖放分派、各页打开输出位置；单实例前置锁 + 本地套接字唤醒；GIF 改按视频处理；模型状态/校验/按需下载（进度/取消）与设置诊断页；主题补齐表格/菜单/列表 QSS；打包脚本与 `docs/PACKAGING.md`；版本号统一 0.5.0；新增 `tests/test_v050.py` 13 例（含批量失败重试 GUI）。状态：功能已落地并测试，在线仍不做，安装包未实际构建。
+- 2026-12-28：v0.6.0：新增「小组联动」模块与同网络文件上传：`group.py`（会话存储/房间码/浏览器客户端页/HTTP 服务/自动任务执行/上传与路径安全/大小上限）、`group_page.py`（服务启停、局域网地址与房间码复制、成员与分工调整、上传任务表、分配任务、一键处理/取消/重试、手动完成、功能页打开、送入批量、打开上传目录）；主窗口导航更新为 10 页（索引 7 小组联动）；新增 `tests/test_v060.py` 5 例，既有 GUI 测试页索引同步；版本号统一 0.6.0；README/PROJECT/ARCHITECTURE 更新。状态：全量 50 passed，在线仍不做，安装包仍未构建，跨设备真机局域网待实测。
