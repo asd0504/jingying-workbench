@@ -6,11 +6,12 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSettings, Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
+    QComboBox,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -45,12 +46,17 @@ from app.engines.video_pipeline import (
 from app.runtime.device import device_summary
 from app.runtime.ffmpeg import extract_frame, probe_video
 from app.ui.canvas import ImageCanvas
+from app.ui.pages.api_page import ApiPage
 from app.ui.pages.av_page import AvSplitPage
 from app.ui.pages.convert_page import ConvertPage
 from app.ui.pages.doc_page import DocCleanPage
 from app.ui.pages.hd_page import QuickHdPage
 from app.ui.pages.outfit_page import OutfitPage
+from app.ui.theme import DEFAULT_THEME, THEME_NAMES, THEMES, apply_theme
 from app.ui.worker import Worker
+
+THEME_SETTINGS_ORG = "JingYing"
+THEME_SETTINGS_APP = "JingYingWorkbench"
 
 
 def _fmt_time(sec: float) -> str:
@@ -86,6 +92,7 @@ class MainWindow(QMainWindow):
         self._pending_success = None
 
         self._build_ui()
+        self._init_theme()
         self._sync_mode_buttons()
         self._refresh_actions()
         self._set_status("拖入图片或视频，或在右上角点击「打开文件」。")
@@ -117,14 +124,15 @@ class MainWindow(QMainWindow):
         self._nav_group = QButtonGroup(self)
         self._nav_group.setExclusive(True)
         self.nav_buttons: list[QPushButton] = []
-        self._page_titles = ["去水印", "快速高清", "格式转换", "分离音视频", "AI 换装", "文稿净化"]
+        self._page_titles = ["去水印", "快速高清", "格式转换", "分离音视频", "AI 换装", "文稿净化", "API 与 MCP"]
         nav_tips = [
             "图片 / 视频去水印",
             "Lanczos 快速放大到 1080p 等（不含 AI 超分）",
-            "图片 / 音频 / 视频格式互转",
+            "图片 / 音频 / 视频 / 文稿格式互转",
             "无损分离无声视频与音频",
             "仅限 AI 生成图的服装局部重绘",
             "格式修正 + 去 AI 格式与水印",
+            "接入 OpenAI 兼容 API 与 MCP 插件",
         ]
         for i, (title, tip) in enumerate(zip(self._page_titles, nav_tips)):
             btn = QPushButton(title)
@@ -136,6 +144,17 @@ class MainWindow(QMainWindow):
             self.nav_buttons.append(btn)
             sb.addWidget(btn)
         sb.addStretch(1)
+        theme_caption = QLabel("界面主题")
+        theme_caption.setObjectName("sectionTitle")
+        sb.addWidget(theme_caption)
+        self.theme_combo = QComboBox()
+        self.theme_combo.setToolTip("切换整套界面配色，选择会自动记住")
+        for tname in THEME_NAMES:
+            self.theme_combo.addItem(tname, tname)
+            self.theme_combo.setItemData(self.theme_combo.count() - 1, THEMES[tname]["desc"], Qt.ItemDataRole.ToolTipRole)
+        self.theme_combo.currentIndexChanged.connect(self._on_theme_changed)
+        sb.addWidget(self.theme_combo)
+        sb.addSpacing(8)
         self.device_label = QLabel(device_summary())
         self.device_label.setObjectName("deviceLabel")
         self.device_label.setWordWrap(True)
@@ -367,10 +386,32 @@ class MainWindow(QMainWindow):
         self.av_page = AvSplitPage(self)
         self.outfit_page = OutfitPage(self)
         self.doc_page = DocCleanPage(self)
-        for page in (self.hd_page, self.convert_page, self.av_page, self.outfit_page, self.doc_page):
+        self.api_page = ApiPage(self)
+        for page in (self.hd_page, self.convert_page, self.av_page, self.outfit_page, self.doc_page, self.api_page):
             self.pages.addWidget(page)
         self.nav_buttons[0].setChecked(True)
         self.pages.setCurrentIndex(0)
+
+    # ---------- 主题 ----------
+    def _init_theme(self) -> None:
+        settings = QSettings(THEME_SETTINGS_ORG, THEME_SETTINGS_APP)
+        saved = str(settings.value("theme", DEFAULT_THEME) or DEFAULT_THEME)
+        if saved not in THEMES:
+            saved = DEFAULT_THEME
+        idx = self.theme_combo.findData(saved)
+        if idx < 0:
+            idx = 0
+        self.theme_combo.blockSignals(True)
+        self.theme_combo.setCurrentIndex(idx)
+        self.theme_combo.blockSignals(False)
+        apply_theme(saved)
+
+    def _on_theme_changed(self, index: int) -> None:
+        name = self.theme_combo.itemData(index) or DEFAULT_THEME
+        if name not in THEMES:
+            name = DEFAULT_THEME
+        apply_theme(name)
+        QSettings(THEME_SETTINGS_ORG, THEME_SETTINGS_APP).setValue("theme", name)
 
     def _switch_page(self, index: int) -> None:
         if index < 0 or index >= self.pages.count():
@@ -905,7 +946,7 @@ class MainWindow(QMainWindow):
             if not self._worker.wait(6000):
                 self._worker.terminate()
                 self._worker.wait(1000)
-        for page in (self.hd_page, self.convert_page, self.av_page, self.outfit_page, self.doc_page):
+        for page in (self.hd_page, self.convert_page, self.av_page, self.outfit_page, self.doc_page, self.api_page):
             try:
                 page.shutdown()
             except Exception:

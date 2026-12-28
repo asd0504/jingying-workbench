@@ -195,6 +195,57 @@ def cmd_doc(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_api(args: argparse.Namespace) -> int:
+    import json
+
+    from app.engines import api_settings as s
+
+    action = args.api_action
+    if action == "mcp-config":
+        print(json.dumps(s.mcp_server_config(), ensure_ascii=False, indent=2))
+        return 0
+    cfg = s.load_api_config()
+    if action == "save":
+        if args.base_url:
+            cfg["base_url"] = args.base_url
+        if args.model:
+            cfg["model"] = args.model
+        if args.base_url or args.model:
+            s.save_api_config(cfg)
+        if args.key:
+            if not s.save_api_key(args.key):
+                print("错误：无法写入系统凭据管理器（keyring），可改用环境变量 JINGYING_API_KEY", file=sys.stderr)
+                return 1
+        print(f"已保存：Base URL={cfg['base_url']} · 模型={cfg['model']} · Key={s.mask_api_key(s.get_api_key())}")
+        return 0
+    if action == "status":
+        print(f"Base URL：{cfg['base_url']}")
+        print(f"模型：{cfg['model']}")
+        print(f"API Key：{s.mask_api_key(s.get_api_key())}")
+        return 0
+    if action == "test":
+        key = s.get_api_key()
+        if not key:
+            print("尚未设置 API Key，请先执行：python -m app.cli api save --key <KEY>", file=sys.stderr)
+            return 2
+        res = s.test_connection(cfg["base_url"], key, cfg["model"])
+        print(f"连接成功 · 回复：{res['reply'] or '（空）'} · 延迟 {res['latency_ms']} ms")
+        return 0
+    if action == "chat":
+        prompt = " ".join(args.prompt or []).strip()
+        if not prompt:
+            print("请提供对话内容，例如：python -m app.cli api chat \"你好\"", file=sys.stderr)
+            return 2
+        key = s.get_api_key()
+        if not key:
+            print("尚未设置 API Key，请先执行：python -m app.cli api save --key <KEY>", file=sys.stderr)
+            return 2
+        print(s.chat_completion(cfg["base_url"], key, cfg["model"], prompt, max_tokens=512))
+        return 0
+    print("未知操作", file=sys.stderr)
+    return 2
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="jingying", description="净影 · 桌面工作台命令行工具")
     sub = p.add_subparsers(dest="command", required=True)
@@ -227,10 +278,10 @@ def build_parser() -> argparse.ArgumentParser:
     pinfo.add_argument("input")
     pinfo.set_defaults(func=cmd_info)
 
-    pc = sub.add_parser("convert", help="格式转换（图片 / 音频 / 视频）")
+    pc = sub.add_parser("convert", help="格式转换（图片 / 音频 / 视频 / 文稿）")
     pc.add_argument("input")
     pc.add_argument("output", nargs="?")
-    pc.add_argument("--format", help="未指定 output 时的目标扩展名，如 .mp4 / .png / .mp3")
+    pc.add_argument("--format", help="未指定 output 时的目标扩展名，如 .mp4/.mkv/.flv/.wmv/.mpg/.ts/.png/.mp3/.docx/.html/.rtf")
     pc.add_argument("--no-fast", action="store_true", help="音视频强制重新编码，不做流复制")
     pc.add_argument("--quality", type=int, default=92, help="图片转换质量（默认 92）")
     pc.set_defaults(func=cmd_convert)
@@ -259,6 +310,14 @@ def build_parser() -> argparse.ArgumentParser:
     pd.add_argument("--no-fix", action="store_true", help="关闭格式修正")
     pd.add_argument("--no-ai", action="store_true", help="关闭去 AI 格式与水印")
     pd.set_defaults(func=cmd_doc)
+
+    pa = sub.add_parser("api", help="在线 API 配置与连通性测试、输出 MCP 配置")
+    pa.add_argument("api_action", choices=["status", "save", "test", "chat", "mcp-config"])
+    pa.add_argument("prompt", nargs="*", help="chat 的对话内容")
+    pa.add_argument("--base-url", default=None)
+    pa.add_argument("--model", default=None)
+    pa.add_argument("--key", default=None, help="API Key（保存到系统凭据管理器）")
+    pa.set_defaults(func=cmd_api)
     return p
 
 

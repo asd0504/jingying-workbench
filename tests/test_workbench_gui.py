@@ -1,16 +1,18 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
 import pytest
 from PIL import Image
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtWidgets import QApplication, QFileDialog
 
 from app.engines.outfit import model_ready
 from app.runtime.ffmpeg import probe_video
 from app.ui.main_window import MainWindow
+from app.ui.theme import DEFAULT_THEME, apply_theme
 
 
 def _wait_idle(qtbot, page, timeout=60000) -> None:
@@ -22,9 +24,9 @@ def test_workbench_navigation(qtbot) -> None:
     qtbot.addWidget(window)
     window.show()
     qtbot.wait(100)
-    assert window.nav_buttons and len(window.nav_buttons) == 6
-    assert window.pages.count() == 6
-    titles = ["去水印", "快速高清", "格式转换", "分离音视频", "AI 换装", "文稿净化"]
+    assert window.nav_buttons and len(window.nav_buttons) == 7
+    assert window.pages.count() == 7
+    titles = ["去水印", "快速高清", "格式转换", "分离音视频", "AI 换装", "文稿净化", "API 与 MCP"]
     for i, btn in enumerate(window.nav_buttons):
         qtbot.mouseClick(btn, Qt.MouseButton.LeftButton)
         assert window.pages.currentIndex() == i
@@ -35,6 +37,7 @@ def test_workbench_navigation(qtbot) -> None:
     assert window.av_page is window.pages.widget(3)
     assert window.outfit_page is window.pages.widget(4)
     assert window.doc_page is window.pages.widget(5)
+    assert window.api_page is window.pages.widget(6)
     window.close()
 
 
@@ -160,3 +163,103 @@ def test_gui_outfit_gate(qtbot, tmp_path: Path) -> None:
     else:
         assert op.preview_btn.isEnabled() is False
     window.close()
+
+
+def test_gui_theme_switch_and_api_page(qtbot, tmp_path: Path, monkeypatch) -> None:
+    import app.engines.api_settings as api_settings
+    import app.ui.pages.api_page as api_page_mod
+
+    cfg_file = tmp_path / "api.json"
+    monkeypatch.setattr(api_settings, "config_path", lambda: cfg_file)
+    saved_keys: dict[str, str] = {}
+    monkeypatch.setattr(api_page_mod, "get_api_key", lambda: saved_keys.get("key", ""))
+    monkeypatch.setattr(api_page_mod, "save_api_key", lambda key: (saved_keys.__setitem__("key", key), True)[1])
+    monkeypatch.setattr(api_page_mod, "clear_api_key", lambda: (saved_keys.pop("key", None), True)[1])
+
+    settings = QSettings("JingYing", "JingYingWorkbench")
+    old_theme = str(settings.value("theme", DEFAULT_THEME) or DEFAULT_THEME)
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.wait(100)
+    try:
+        # 六套主题可切换并写回设置
+        assert window.theme_combo.count() == 6
+        idx = window.theme_combo.findData("奶油杏")
+        assert idx >= 0
+        window.theme_combo.setCurrentIndex(idx)
+        qtbot.wait(30)
+        assert "#f7f0e4" in QApplication.instance().styleSheet()
+        assert settings.value("theme") == "奶油杏"
+        assert window.theme_combo.currentData() == "奶油杏"
+
+        # API 页面：预设、保存配置（Key 不落盘）、MCP 自检
+        api = window.api_page
+        window.nav_buttons[6].click()
+        assert window.pages.currentIndex() == 6
+        api.provider_combo.setCurrentIndex(1)
+        assert "openai.com" in api.base_edit.text()
+        api.base_edit.setText("https://example.com/v1")
+        api.model_edit.setText("demo-model")
+        api.key_edit.setText("sk-test-1234567890")
+        qtbot.mouseClick(api.api_save_btn, Qt.MouseButton.LeftButton)
+        qtbot.wait(20)
+        assert cfg_file.exists()
+        raw = cfg_file.read_text(encoding="utf-8")
+        assert json.loads(raw) == {"base_url": "https://example.com/v1", "model": "demo-model"}
+        assert "sk-test-1234567890" not in raw
+        assert saved_keys["key"] == "sk-test-1234567890"
+        assert api.key_edit.text() == ""
+        assert "sk-****7890" in api.api_status_label.text()
+
+        qtbot.mouseClick(api.mcp_selfcheck_btn, Qt.MouseButton.LeftButton)
+        qtbot.wait(20)
+        assert "MCP 自检通过" in api.mcp_status_label.text()
+        assert "8 个工具" in api.mcp_status_label.text()
+        cfg_text = api.mcp_config_edit.toPlainText()
+        assert "jingying-studio" in cfg_text and "app.mcp_server" in cfg_text
+    finally:
+        settings.setValue("theme", old_theme)
+        apply_theme(old_theme)
+        window.close()
+
+
+def test_gui_convert_document_and_video_formats(qtbot, tmp_path: Path, sample_video) -> None:
+    window = MainWindow()
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.wait(100)
+    cp = window.convert_page
+    window.nav_buttons[2].click()
+    try:
+        # 视频格式列表包含新增常用格式
+        src_video, _ = sample_video
+        cp.load_path(str(src_video))
+        formats = [cp.format_combo.itemData(i) for i in range(cp.format_combo.count())]
+        for ext in (".flv", ".wmv", ".mpg", ".ts", ".m4v", ".mp4", ".gif"):
+            assert ext in formats
+        assert cp.fast_check.isVisible() and cp.fast_check.isEnabled()
+
+        # 文稿载入：格式列表切到文稿格式，质量与快速无损控件隐藏
+        md = tmp_path / "gui_conv_doc.md"
+        md.write_text("# 测试标题\n\n- 条目一\n- 条目二\n", encoding="utf-8")
+        cp.load_path(str(md))
+        formats = [cp.format_combo.itemData(i) for i in range(cp.format_combo.count())]
+        assert formats == [".docx", ".txt", ".md", ".html", ".rtf"]
+        assert cp.format_combo.currentData() == ".docx"
+        assert cp.quality_spin.isHidden() and cp.fast_check.isHidden()
+
+        out_html = tmp_path / "gui_conv_doc.html"
+        cp.format_combo.setCurrentIndex(cp.format_combo.findData(".html"))
+        orig = QFileDialog.getSaveFileName
+        try:
+            QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (str(out_html), "HTML (*.html)"))
+            qtbot.mouseClick(cp.convert_btn, Qt.MouseButton.LeftButton)
+            _wait_idle(qtbot, cp)
+        finally:
+            QFileDialog.getSaveFileName = orig
+        assert out_html.exists()
+        html = out_html.read_text(encoding="utf-8")
+        assert "测试标题" in html and "<h1>" in html and "条目一" in html
+    finally:
+        window.close()

@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "jingying-studio": {
+      "command": "J:\\dev\\watermark-mosaic-studio\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "app.mcp_server"],
+      "cwd": "J:\\dev\\watermark-mosaic-studio",
+      "env": {"PYTHONIOENCODING": "utf-8"}
+    }
+  }
+}

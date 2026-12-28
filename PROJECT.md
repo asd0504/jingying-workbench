@@ -4,7 +4,7 @@
 
 - 项目路径：`J:\dev\watermark-mosaic-studio`
 - 项目代号：净影，Windows 本地优先桌面工作台
-- 当前版本：v0.3.0（六模块工作台：去水印 / 快速高清 / 格式转换 / 分离音视频 / AI 换装 / 文稿净化）
+- 当前版本：v0.4.0（七模块工作台：去水印 / 快速高清 / 格式转换 / 分离音视频 / AI 换装 / 文稿净化 / API 与 MCP；六套主题）
 - 最后更新：2026-12-28
 
 ## 当前状态
@@ -16,7 +16,9 @@
 - [x] M2（基础）：视频去水印（FFmpeg rawvideo 管道 + 固定 ROI + 光流时序平滑 + 音轨保留 + 进度/取消）
 - [x] v0.3 工作台：六模块左侧导航统一壳；快速高清（仅 Lanczos，不做 AI 超分）、格式转换、分离音视频、AI 换装（仅限 AI 图，本地 SD1.5 Inpainting）、文稿净化（格式修正 + 去 AI 格式和水印合并输出）；新增 CLI `convert/hd/split/doc`
 - [x] 在线+离线双模式方案文档：`docs/ONLINE_OFFLINE_PLAN.md`（仅方案，Provider/API Key/双模式 UI 尚未实现；httpx/keyring 已装预留）
-- [ ] 在线模式：Provider 接入、API Key 安全存储管理、在线/离线切换 UI
+- [x] v0.4.0（2026-12-28）：格式转换扩展视频常用输出（M4V/FLV/WMV/MPG/TS）与文稿转换模块 `doc_convert.py`（DOCX/TXT/MD/HTML/RTF 互转）；六套主题（`theme_tokens.py`/`theme.py`，QSettings 记忆）；「API 与 MCP」页（OpenAI 兼容配置、keyring 存 Key、连接测试/对话、MCP 配置复制/另存/自检）；`app/mcp_server.py`（stdio JSON-RPC，8 工具）；CLI `api` 子命令；`docs/MCP_PLUGIN.md` 与 `mcp.json.example`
+- [ ] 在线图像类 AI（在线换装、云端超分/去水印）尚未接入：目前 API 仅覆盖文本对话与连通性测试
+- [ ] 每半小时进度报告：本轮结束时通过定时任务创建并说明
 - [ ] M2（增强）：移动水印关键帧跟踪、ProPainter 精细引擎、批量图片队列、工程文件 `.wmproj.json`
 - [ ] M3：去马赛克（Real-ESRGAN / CodeFormer / GFPGAN，图片+视频）；AI 超分模式（暂不做）
 - [ ] M4：OCR 自动选区、隐私打码、模型管理页、PyInstaller + NSIS 安装包
@@ -78,13 +80,16 @@
   - `app/engines/av_split.py`：无损分离无声 MP4 / 音频，copy 失败回退转码
   - `app/engines/doc_clean.py`：文稿提取、清洗、重建标准 DOCX/TXT（AI 声明/标签/Markdown/Emoji/页眉页脚水印/中文标点空格）
   - `app/engines/outfit.py`：SD1.5 Inpainting 换装、AI 元数据检测、中文服装词翻译、模型文件校验
+  - `app/engines/doc_convert.py`（v0.4.0）：文稿格式转换引擎（DOCX/TXT/MD/HTML/RTF 互转，统一 Block 结构）
+  - `app/engines/api_settings.py`（v0.4.0）：OpenAI 兼容配置（`%APPDATA%\JingYing\api_config.json` 仅存 Base URL/模型；Key 走 keyring，支持 `JINGYING_API_KEY`）、`chat_completion`/`test_connection`/`mcp_server_config`
+  - `app/mcp_server.py`（v0.4.0）：stdio MCP Server，8 工具；`app/ui/pages/api_page.py`：API 与 MCP 页
+  - `app/ui/theme_tokens.py` + `app/ui/theme.py`（v0.4.0）：6 套主题 token 与 QSS 生成、`apply_theme()`；左下角主题下拉，QSettings 记忆
   - `app/ui/worker.py`：通用 `Worker(QThread)`（progress/succeeded/failed）
-  - `app/ui/pages/`：`shared.py`（BaseTaskPage/MainCard/SideCard）、`hd_page.py`、`convert_page.py`、`av_page.py`、`doc_page.py`、`outfit_page.py`
+  - `app/ui/pages/`：`shared.py`（BaseTaskPage/MainCard/SideCard）、`hd_page.py`、`convert_page.py`、`av_page.py`、`doc_page.py`、`outfit_page.py`、`api_page.py`
   - `app/ui/canvas.py`：矩形/画笔/橡皮擦、撤销、覆盖层、视频多矩形
-  - `app/ui/main_window.py`：左侧导航 6 模块 + QStackedWidget；保留原去水印测试属性；`closeEvent` 关闭所有页任务
-  - `app/ui/theme.py`：清爽蓝白主题 QSS（含导航/页标题/输入/Tab 样式）
-  - `app/cli.py`：命令行
-- 测试：`tests/`（旧 8 例 + 新 `test_workbench.py` 10 例 + `test_workbench_gui.py` 4 例；2026-12-28 全量 `22 passed, 5 warnings in 53.49s`）
+  - `app/ui/main_window.py`：左侧导航 7 模块 + QStackedWidget + 主题下拉；保留原去水印测试属性；`closeEvent` 关闭所有页任务
+  - `app/cli.py`：命令行（image/video/info/convert/hd/split/doc/api）
+- 测试：`tests/`（旧 8 例 + `test_workbench.py` 10 例 + `test_workbench_gui.py` 6 例 + `test_v040.py` 8 例；v0.4.0 全量 `32 passed` 以实际运行记录为准）
 
 ## 实测记录（2026-12-28）
 
@@ -104,3 +109,4 @@
 - 2026-12-28：完成 `.venv` 与全部 Python 依赖安装，验证 PyTorch CUDA 12.8 在 RTX 4050 上可用；记录 CUDA 版安装命令，修正 requirements-ai.txt。
 - 2026-12-28：下载并校验 LaMa 模型；实现图片/视频去水印引擎、CLI、PySide6 GUI（矩形/画笔/橡皮擦、时间轴、预览对比、导出、进度/取消）、模型下载脚本与 8 个自动化测试；README/PROJECT 更新至 v0.2.0。状态：M1 完成、M2 固定选区基础版完成。
 - 2026-12-28：v0.3.0 工作台落地：新增 `convert/quick_hd/av_split/doc_clean/outfit` 引擎、`common.py`、5 个功能页 + `Worker`、左侧 6 模块导航、CLI 4 个子命令；安装 python-docx/lxml/diffusers/transformers/accelerate/safetensors；下载并校验 SD1.5 Inpainting 13 文件；编写 `docs/WORKBENCH_PLAN.md`、`docs/ONLINE_OFFLINE_PLAN.md`；新增 14 个自动化测试（引擎 10 + GUI 4），修复自定义倍率被默认短边覆盖、CUDA attention slicing 过慢、crf 忽略、文件不存在报错不统一、中文括号与半角标点空格、章节序号空格等问题；README/models/ARCHITECTURE 同步。状态：六模块可用，在线模式待接 Provider。
+- 2026-12-28：v0.4.0：新增视频输出格式 M4V/FLV/WMV/MPG/TS 与 `doc_convert.py`（DOCX/TXT/MD/HTML/RTF 互转，接入 convert_file 与格式转换页）；新增 6 套主题（极简白/奶油杏/雾霭蓝/森屿绿/暮霞紫/静夜黑）与左下角主题切换、QSettings 记忆；新增 `api_settings.py`、`api_page.py`、`mcp_server.py`（stdio，8 工具）、CLI `api` 子命令、`docs/MCP_PLUGIN.md`、`mcp.json.example`；新增 `tests/test_v040.py` 8 例，GUI 测试更新为 7 页并加主题/API 页 1 例；原生截图验证六主题与深色各页。状态：功能已落地，在线图像类 AI（在线换装/云端超分）仍待接。

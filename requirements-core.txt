@@ -11,4 +11,7 @@ psutil>=6.0
 python-docx==1.2.0
 lxml==6.2.1
 
-# 在线模式预留（尚未接入 UI/Provider）：httpx==0.29.0、keyring==25.7.0
+# 在线 API 接入（OpenAI 兼容端点 + Windows 凭据管理器存 Key）
+httpx==0.29.0
+keyring==25.7.0
+pywin32-ctypes==0.2.3

@@ -21,6 +21,7 @@ from app.runtime.ffmpeg import FFmpegError
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".avif", ".gif"}
 AUDIO_SUFFIXES = {".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma"}
 VIDEO_SUFFIXES = {".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".flv", ".wmv", ".mpg", ".mpeg", ".ts"}
+DOCUMENT_SUFFIXES = {".docx", ".txt", ".md", ".markdown", ".html", ".htm", ".rtf"}
 
 IMAGE_LABELS = {
     ".png": "PNG 图片",
@@ -52,7 +53,19 @@ VIDEO_LABELS = {
     ".m4v": "M4V 视频",
     ".flv": "FLV 视频",
     ".wmv": "WMV 视频",
+    ".mpg": "MPEG-1/2 视频",
+    ".mpeg": "MPEG-1/2 视频",
+    ".ts": "TS 视频",
     ".gif": "GIF 动图",
+}
+DOCUMENT_LABELS = {
+    ".docx": "Word 文稿",
+    ".txt": "纯文本",
+    ".md": "Markdown",
+    ".markdown": "Markdown",
+    ".html": "HTML 网页",
+    ".htm": "HTML 网页",
+    ".rtf": "RTF 富文本",
 }
 
 
@@ -64,6 +77,8 @@ def media_kind(path: str | os.PathLike[str]) -> str:
         return "audio"
     if suffix in VIDEO_SUFFIXES or suffix == ".gif":
         return "video"
+    if suffix in DOCUMENT_SUFFIXES:
+        return "document"
     return "unknown"
 
 
@@ -75,6 +90,8 @@ def target_kind(suffix: str) -> str:
         return "audio"
     if s in VIDEO_SUFFIXES or s == ".gif":
         return "video"
+    if s in DOCUMENT_SUFFIXES:
+        return "document"
     return "unknown"
 
 
@@ -103,13 +120,26 @@ def target_formats_for_kind(kind: str) -> list[tuple[str, str]]:
         return [
             (".mp4", "MP4（H.264 + AAC，最通用）"),
             (".mov", "MOV（H.264 + AAC）"),
-            (".mkv", "MKV（H.264 + AAC）"),
-            (".webm", "WebM（VP9 + Opus）"),
-            (".avi", "AVI（MPEG-4 + MP3）"),
+            (".mkv", "MKV（H.264 + AAC，多音轨封装）"),
+            (".m4v", "M4V（H.264 + AAC，苹果设备常用）"),
+            (".webm", "WebM（VP9 + Opus，网页常用）"),
+            (".avi", "AVI（MPEG-4 + MP3，老设备常用）"),
+            (".flv", "FLV（H.264 + AAC，直播/旧网页常用）"),
+            (".wmv", "WMV（WMV2 + WMA，Windows 旧格式）"),
+            (".mpg", "MPG（MPEG-2 + MP2，DVD/老播放器）"),
+            (".ts", "TS（H.264 + AAC，IPTV/切片流常用）"),
             (".gif", "GIF 动图（12fps / 宽 480）"),
             (".mp3", "只提取音频 → MP3"),
             (".m4a", "只提取音频 → M4A"),
             (".wav", "只提取音频 → WAV"),
+        ]
+    if kind == "document":
+        return [
+            (".docx", "Word 文稿（标准中文排版）"),
+            (".txt", "纯文本（UTF-8）"),
+            (".md", "Markdown 文稿"),
+            (".html", "HTML 网页（可直接浏览器打开）"),
+            (".rtf", "RTF 富文本（Word/WPS 可打开）"),
         ]
     return []
 
@@ -156,6 +186,13 @@ def describe_media(path: str | os.PathLike[str]) -> str:
             )
         except Exception:
             return f"{suffix} · {size_mb:.2f} MB"
+    if kind == "document":
+        try:
+            from app.engines.doc_convert import describe_document
+
+            return describe_document(p)
+        except Exception:
+            return f"{DOCUMENT_LABELS.get(suffix, suffix)} · {size_mb:.2f} MB"
     return f"{suffix or '未知格式'} · {size_mb:.2f} MB"
 
 
@@ -245,6 +282,14 @@ def _can_copy_video(src_vcodec: str, src_acodec: str, dst_suffix: str) -> bool:
         return True
     if dst_suffix == ".mkv":
         return True
+    if dst_suffix == ".ts":
+        return v in ("h264", "hevc", "mpeg2video", "mpeg1video", "av1") and (not a or a in ("aac", "mp3", "mp2", "ac3"))
+    if dst_suffix == ".flv":
+        return v in ("h264", "flv1") and (not a or a in ("aac", "mp3"))
+    if dst_suffix == ".wmv":
+        return v in ("wmv1", "wmv2", "msmpeg4v3") and (not a or a in ("wmav1", "wmav2", "mp3"))
+    if dst_suffix in (".mpg", ".mpeg"):
+        return v in ("mpeg2video", "mpeg1video") and (not a or a in ("mp2", "mp3", "ac3"))
     if dst_suffix == ".webm":
         return v in ("vp8", "vp9", "av1") and (not a or a in ("opus", "vorbis"))
     if dst_suffix == ".avi":
@@ -253,6 +298,7 @@ def _can_copy_video(src_vcodec: str, src_acodec: str, dst_suffix: str) -> bool:
 
 
 def _video_encode_args(src_suffix: str, dst_suffix: str, crf: int = 20) -> list[str]:
+    crf_s = str(max(0, min(51, int(crf))))
     if dst_suffix in (".mp4", ".mov", ".m4v", ".mkv"):
         return [
             "-c:v",
@@ -260,13 +306,81 @@ def _video_encode_args(src_suffix: str, dst_suffix: str, crf: int = 20) -> list[
             "-preset",
             "medium",
             "-crf",
-            str(max(0, min(51, int(crf)))),
+            crf_s,
             "-pix_fmt",
             "yuv420p",
             "-c:a",
             "aac",
             "-b:a",
             "192k",
+        ]
+    if dst_suffix == ".ts":
+        return [
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-crf",
+            crf_s,
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-f",
+            "mpegts",
+        ]
+    if dst_suffix == ".flv":
+        return [
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            crf_s,
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "160k",
+            "-ar",
+            "44100",
+            "-f",
+            "flv",
+        ]
+    if dst_suffix == ".wmv":
+        return [
+            "-c:v",
+            "wmv2",
+            "-q:v",
+            "4",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "wmav2",
+            "-b:a",
+            "192k",
+            "-ar",
+            "44100",
+        ]
+    if dst_suffix in (".mpg", ".mpeg"):
+        return [
+            "-c:v",
+            "mpeg2video",
+            "-q:v",
+            "4",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "mp2",
+            "-b:a",
+            "192k",
+            "-ar",
+            "44100",
+            "-f",
+            "mpeg",
         ]
     if dst_suffix == ".webm":
         return [
@@ -466,6 +580,14 @@ def convert_file(
         raise ValueError(f"不支持的源文件格式：{src.suffix}")
     if dst_kind == "unknown":
         raise ValueError(f"不支持的目标格式：{dst.suffix}")
+    if dst_kind == "document" and src_kind != "document":
+        raise ValueError("只有文稿文件（DOCX/TXT/MD/HTML/RTF）可以转换为文稿格式。")
+    if src_kind == "document":
+        if dst_kind != "document":
+            raise ValueError("文稿只能转换为文稿格式（DOCX/TXT/MD/HTML/RTF）。")
+        from app.engines.doc_convert import convert_document_file
+
+        return convert_document_file(src, dst, progress_cb=progress_cb, cancel_event=cancel_event)
     if src_kind == "image":
         if dst_kind != "image":
             raise ValueError("图片只能转换为图片格式（PNG/JPG/WebP/AVIF/TIFF/BMP）。")

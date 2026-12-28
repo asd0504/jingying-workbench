@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 from app.engines.common import CancelledError, unique_path
 from app.engines.convert import (
     AUDIO_SUFFIXES,
+    DOCUMENT_SUFFIXES,
     IMAGE_SUFFIXES,
     VIDEO_SUFFIXES,
     convert_file,
@@ -51,7 +52,12 @@ class ConvertPage(BaseTaskPage):
         outer = QVBoxLayout(self)
         outer.setContentsMargins(22, 16, 22, 16)
         outer.setSpacing(12)
-        outer.addWidget(header_block("格式转换", "图片 / 音频 / 视频互转；音视频支持快速无损换容器，不兼容时自动重编码。")[0])
+        outer.addWidget(
+            header_block(
+                "格式转换",
+                "图片 / 音频 / 视频 / 文稿互转；音视频优先快速无损换容器，不兼容自动重编码；文稿支持 DOCX / TXT / MD / HTML / RTF。",
+            )[0]
+        )
 
         body = QHBoxLayout()
         body.setSpacing(14)
@@ -105,10 +111,10 @@ class ConvertPage(BaseTaskPage):
         return [self.open_btn, self.format_combo, self.quality_spin, self.fast_check, self.convert_btn]
 
     def _pick_file(self) -> None:
-        exts = sorted((IMAGE_SUFFIXES | AUDIO_SUFFIXES | VIDEO_SUFFIXES) - {".gif"} | {".gif"})
+        exts = sorted(IMAGE_SUFFIXES | AUDIO_SUFFIXES | VIDEO_SUFFIXES | DOCUMENT_SUFFIXES)
         pattern = " ".join(f"*{e}" for e in exts)
         path, _ = QFileDialog.getOpenFileName(
-            self, "选择要转换的文件", str(self.last_dir), f"媒体文件 ({pattern});;所有文件 (*)"
+            self, "选择要转换的文件", str(self.last_dir), f"媒体与文稿文件 ({pattern});;所有文件 (*)"
         )
         if path:
             self.load_path(path)
@@ -119,7 +125,7 @@ class ConvertPage(BaseTaskPage):
         p = Path(path)
         kind = media_kind(p)
         if kind == "unknown":
-            QMessageBox.information(self, "不支持的格式", "请选择图片、音频或视频文件。")
+            QMessageBox.information(self, "不支持的格式", "请选择图片、音频、视频或文稿文件（DOCX/TXT/MD/HTML/RTF）。")
             return
         if kind == "video" and p.suffix.lower() == ".gif":
             kind = "video"
@@ -136,6 +142,7 @@ class ConvertPage(BaseTaskPage):
             "image": ".png" if src_ext != ".png" else ".jpg",
             "audio": ".mp3" if src_ext != ".mp3" else ".m4a",
             "video": ".mp4" if src_ext != ".mp4" else ".mkv",
+            "document": ".txt" if src_ext == ".docx" else ".docx",
         }[kind]
         idx = self.format_combo.findData(default_ext)
         if idx >= 0:
@@ -155,6 +162,7 @@ class ConvertPage(BaseTaskPage):
             if label is not None:
                 label.setVisible(kind == "image")
         self.fast_check.setVisible(kind in ("audio", "video"))
+        self.fast_check.setEnabled(kind in ("audio", "video"))
 
     def refresh_actions(self) -> None:
         self.convert_btn.setEnabled(bool(self.input_path) and not self._busy)

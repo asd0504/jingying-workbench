@@ -437,3 +437,58 @@ app/cli.py：image / video / info / convert / hd / split / doc
 - 在线+离线双模式：方案见 `docs/ONLINE_OFFLINE_PLAN.md`，Provider、API Key 管理、在线/离线切换 UI 未接。
 - AI 超分（Real-ESRGAN 等）暂缓，快速高清仅 Lanczos。
 - 在线换装、服装参考图、批量任务队列、工程文件、安装包打包（PyInstaller+NSIS）尚未做。
+
+---
+
+## 12. v0.4.0 扩展（2026-12-28）：主题 / 格式扩展 / API / MCP
+
+### 12.1 新增结构
+
+```
+app/ui/theme_tokens.py        六套主题 token（THEME_NAMES/THEMES：极简白/奶油杏/雾霭蓝/森屿绿/暮霞紫/静夜黑）
+app/ui/theme.py               build_stylesheet(name) 生成 QSS；apply_theme(name) 应用到 QApplication；STYLESHEET 兼容默认
+app/ui/pages/api_page.py      ApiPage（「API 与 MCP」页：配置/连接测试/对话/MCP 配置与自检）
+app/engines/doc_convert.py    文稿格式转换：DOCX/TXT/MD/HTML/RTF 互转（统一 Block 列表）
+app/engines/api_settings.py   OpenAI 兼容 API 配置、keyring 存取 Key、chat_completion/test_connection/mcp_server_config
+app/mcp_server.py             MCP Server（stdio 行分隔 JSON-RPC 2.0，8 个工具）
+mcp.json.example              外部客户端配置模板
+docs/MCP_PLUGIN.md            MCP 使用与工具参数说明
+```
+
+MainWindow 左侧新增「界面主题」下拉（QSettings `JingYing/JingYingWorkbench.theme` 记忆，默认极简白）与第 7 个导航页「API 与 MCP」；`app/main.py` 先应用 `STYLESHEET`，窗口创建时再按已保存主题 `apply_theme`。
+
+### 12.2 格式转换扩展（convert.py + doc_convert.py）
+
+- 视频目标新增：`.m4v`（libx264+aac）、`.flv`（libx264+aac 44.1k）、`.wmv`（wmv2+wmav2）、`.mpg/.mpeg`（mpeg2video+mp2）、`.ts`（libx264+aac，`-f mpegts`）；copy 判定按目标容器允许的编码白名单，不兼容自动重编码。
+- `media_kind()` 新增 `"document"`；`target_formats_for_kind("document")` 返回 `.docx/.txt/.md/.html/.rtf`。
+- 文稿输入：`.docx/.txt/.md/.markdown/.html/.htm/.rtf`；输出：`.docx/.txt/.md/.html/.htm/.rtf`。
+  - DOCX 读取沿用 `extract_document` 的结构化文本（标题级别标记/表格 `" | "`）；
+  - Markdown 手写解析（标题/列表/引用/表格/围栏代码）；HTML 用标准库 `HTMLParser`（忽略 script/style/head，识别 h1-h6/li/table 单元格）；RTF 用轻量控制字解码（`\uN` 中文、`\'hh`、`\par` 等，只保证文本与段落，不还原标题样式）；
+  - DOCX 写出复用 `build_clean_docx`（A4 宋体小四/黑体标题）；TXT UTF-8-SIG；MD/HTML UTF-8；RTF ASCII 转义 `\uN?`。
+  - 边界：图片/音视频不能转文稿，文稿不能转音视频；输出路径不能等于源文件；旧版 `.doc` 不支持。
+
+### 12.3 主题系统
+
+- 每套主题是一组语义 token（bg/sidebar/surface/border/text/primary/soft/nav/input/track/disabled/danger 等 40 余项），`build_stylesheet(name)` 生成完整 QSS，覆盖主窗口、侧栏、卡片、按钮（primary/secondary/tool/danger/nav/mode）、输入框/下拉/多行文本、Tab、滑块、进度条、滚动条、提示框。
+- 解决“部分背景未适配”的做法：不再保留任何硬编码浅色；`QMainWindow/QDialog/QMessageBox/QStackedWidget/QScrollArea/QComboBox QAbstractItemView/QToolTip` 全部走 token；API 页滚动容器用 `#scrollBody` 透明背景规则。
+- 原生 Windows 截图（`outputs/samples/gui_v040_api_*.png`、`gui_v040_night_*.png`，不入 git）逐套核对六主题与深色下各页。
+
+### 12.4 API 接入（api_settings.py）
+
+- 配置文件：`%APPDATA%\JingYing\api_config.json` 仅保存 `base_url` 与 `model`；API Key 存 `keyring`（Windows 凭据管理器，service=`JingYingWorkbench`, user=`api_key`），亦可用环境变量 `JINGYING_API_KEY` 临时覆盖。
+- `chat_completion(base_url, api_key, model, prompt, ...)`：`httpx.post` 调 `{base}/chat/completions`，Bearer 鉴权，解析 `choices[0].message.content`（兼容 list 内容）；非 2xx 抛出带状态码与截断正文的 ValueError。
+- `test_connection()`：发送最小 `OK` 测试请求并返回延迟。内置预设：OpenAI、火山方舟（豆包）、阿里云百炼（通义）、DeepSeek、Ollama 本地；Base URL 兼容带 `/chat/completions` 或 `/models` 后缀的粘贴。
+- 范围：目前覆盖文本对话与连通性测试；在线图像编辑/换装/超分尚未接入。
+
+### 12.5 MCP 插件（mcp_server.py）
+
+- 传输：stdio，每行一条 JSON-RPC 2.0；`stdout` 只写协议消息，日志走 `stderr`；支持批量消息。
+- 方法：`initialize`（回显客户端 protocolVersion，声明 tools 能力，serverInfo `jingying-studio` v0.4.0）、`ping`、`tools/list`、`tools/call`、`resources/list`/`prompts/list` 空列表；未知方法 `-32601`；通知无 id 不回复。
+- 8 个工具：`watermark_image`、`watermark_video`、`quick_hd`、`convert_media`、`split_av`、`clean_document`、`api_chat`、`list_capabilities`；工具异常封装为 `result.isError=true`，服务不崩。
+- 外部启动：`<项目>\.venv\Scripts\python.exe -m app.mcp_server`，`cwd=项目根`；GUI「API 与 MCP」可复制配置、另存 `mcp.json`、自检工具列表。
+- 安全边界：不暴露 AI 换装（保留仅限 AI 图的人工确认门禁）；不提供任意命令执行；`api_chat` 不回显 Key。
+
+### 12.6 依赖与版本
+
+- 依赖无新增（v0.3.0 已装 `httpx==0.29.0`、`keyring==25.7.0`、`pywin32-ctypes==0.2.3`，现正式写入 `requirements-core.txt` 与 `pyproject.toml`）。
+- 版本：`app/__init__.py`、`pyproject.toml` 更新为 `0.4.0`；CLI 新增 `api` 子命令（status/save/test/chat/mcp-config）。

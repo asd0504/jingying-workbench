@@ -2,6 +2,8 @@
 
 > 日期：2026-12-28  
 > 状态：方案分析，**尚未安装新依赖、尚未改代码**  
+> 状态更新（v0.4.0，2026-12-28）：已落地 `app/engines/api_settings.py`（OpenAI 兼容 Base URL/模型/API Key 的 keyring 存储、连通性测试、`chat_completion`）、`app/ui/pages/api_page.py`（API 与 MCP 页）、CLI `api status/save/test/chat/mcp-config` 与 MCP Server（见 docs/MCP_PLUGIN.md）。**尚未实现**：在线图像编辑/在线换装、云端超分/去水印、在线/离线开关与费用控制；Provider 与真实 API Key 仍需用户确认/提供后联调。
+>
 > 定位：在《WORKBENCH_PLAN.md》基础上，明确“在线 API + 本地离线引擎”双模式如何共存、如何路由、如何保护隐私与控制费用。
 
 ---
