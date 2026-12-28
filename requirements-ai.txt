@@ -1,5 +1,10 @@
-# AI 推理依赖：请使用 PyTorch 官方 CUDA 索引安装，而不是默认 PyPI 的 CPU 轮子。
-# 示例（具体版本与 cu12x 索引以安装当天官方可用为准）：
-#   uv pip install --python .venv\Scripts\python.exe torch torchvision --index-url https://download.pytorch.org/whl/cu124
-torch>=2.5
-torchvision>=0.20
+# AI 推理依赖：必须使用 PyTorch 官方 CUDA 索引，否则会被系统 UV_DEFAULT_INDEX（阿里云）解析成 CPU 版。
+# 本机实测可用（RTX 4050 Laptop 6GB，CUDA 12.8，2026-12-28）：
+#   $env:UV_CACHE_DIR='J:\dev\.cache\uv'
+#   uv pip install --python .venv\Scripts\python.exe `
+#     --default-index https://download.pytorch.org/whl/cu128 `
+#     --extra-index-url https://mirrors.aliyun.com/pypi/simple/ `
+#     --index-strategy unsafe-best-match `
+#     torch==2.11.0+cu128 torchvision==0.26.0+cu128
+torch==2.11.0+cu128
+torchvision==0.26.0+cu128
