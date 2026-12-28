@@ -483,7 +483,7 @@ MainWindow 左侧新增「界面主题」下拉（QSettings `JingYing/JingYingWo
 ### 12.5 MCP 插件（mcp_server.py）
 
 - 传输：stdio，每行一条 JSON-RPC 2.0；`stdout` 只写协议消息，日志走 `stderr`；支持批量消息。
-- 方法：`initialize`（回显客户端 protocolVersion，声明 tools 能力，serverInfo `jingying-studio` v0.4.0）、`ping`、`tools/list`、`tools/call`、`resources/list`/`prompts/list` 空列表；未知方法 `-32601`；通知无 id 不回复。
+- 方法：`initialize`（回显客户端 protocolVersion，声明 tools 能力，serverInfo `jingying-studio` v0.5.0）、`ping`、`tools/list`、`tools/call`、`resources/list`/`prompts/list` 空列表；未知方法 `-32601`；通知无 id 不回复。
 - 8 个工具：`watermark_image`、`watermark_video`、`quick_hd`、`convert_media`、`split_av`、`clean_document`、`api_chat`、`list_capabilities`；工具异常封装为 `result.isError=true`，服务不崩。
 - 外部启动：`<项目>\.venv\Scripts\python.exe -m app.mcp_server`，`cwd=项目根`；GUI「API 与 MCP」可复制配置、另存 `mcp.json`、自检工具列表。
 - 安全边界：不暴露 AI 换装（保留仅限 AI 图的人工确认门禁）；不提供任意命令执行；`api_chat` 不回显 Key。
@@ -492,3 +492,69 @@ MainWindow 左侧新增「界面主题」下拉（QSettings `JingYing/JingYingWo
 
 - 依赖无新增（v0.3.0 已装 `httpx==0.29.0`、`keyring==25.7.0`、`pywin32-ctypes==0.2.3`，现正式写入 `requirements-core.txt` 与 `pyproject.toml`）。
 - 版本：`app/__init__.py`、`pyproject.toml` 更新为 `0.4.0`；CLI 新增 `api` 子命令（status/save/test/chat/mcp-config）。
+
+---
+
+## 13. v0.5.0 离线优化（2026-12-28）：批量 / 工程 / 模型管理 / 单实例
+
+### 13.1 新增结构
+
+```
+app/engines/batch.py           批量任务引擎：6 工作流（hd/convert/doc_clean/av_split/hd_webp/doc_html）
+app/engines/model_manager.py   模型状态/校验/按需下载封装（lama_status/sd15_status/model_status_all/download_model）
+app/ui/pages/batch_page.py     批量处理页（队列/参数/输出目录/暂停取消重试/工程导入导出）
+app/ui/pages/settings_page.py  设置与模型页（模型状态/校验/下载/删除、临时目录、运行环境、诊断导出）
+app/ui/recent.py               最近文件（QSettings recentFiles，最多 8 条）
+app/ui/prefs.py                启动时应用已保存的临时目录
+scripts/__init__.py            使 scripts 可作为包导入
+scripts/build_windows.ps1      PyInstaller onedir 打包脚本（已编写，未在本机验证）
+docs/PACKAGING.md              打包说明（明确未构建）
+tests/test_v050.py             v0.5.0 新增 13 例测试
+```
+
+### 13.2 批量引擎（batch.py / batch_page.py）
+
+- 工作流：`hd`（快速高清）、`convert`（格式转换）、`doc_clean`（文稿净化）、`av_split`（分离音视频）、`hd_webp`（预设：图片高清 1080p → WebP，短边已达 1080 跳过放大）、`doc_html`（预设：文稿净化 → HTML）。
+- 队列：表格列为 文件/状态/说明或输出；支持多文件、递归文件夹（`collect_input_files` 去重并按受支持后缀过滤，含 gif）、移除、清空。
+- 控制：`run_batch` 按文件串行；暂停仅在两个文件之间生效（暂停期间不启动下一个）；取消当前文件并标记剩余任务取消；`retry_failed` 将 failed/pending 重置为 pending 后重新运行；失败不影响其他文件。
+- 进度：`BatchWorker(QThread)` 发出 `task_changed(index, status, message)`、`overall(done,total)`、`done(ok,failed,cancelled)`；状态取值 pending/running/done/failed/cancelled/未开始。
+- 工程文件：`export_project`/`import_project` 读写 `.jingying.json`（`files`、`workflow`、`params`、`outdir`；导入跳过不存在/不支持文件，后缀自动补齐），不保存绝对输出内容，只引用源文件路径。
+- 输出命名：`{stem}_hd{ext}`、`{stem}_converted{ext}`、`{stem}_净化.{fmt}`、`{stem}_hd.webp`、`{stem}_净化.html`；分离音视频沿用 `*_无声.mp4` / `*_音频.*`；重名追加 `_1`。
+
+### 13.3 GIF 与格式
+
+- `convert.py::media_kind()` 优先识别 `.gif` 为 `"video"`，避免被 Pillow 当单帧图片；批量 hd / 批量 convert 均可将 GIF 动图转 MP4；快速高清文件选择器加入 gif，格式转换移除无效的 gif 目标分支（GIF 作为输入，不作为输出目标）。
+
+### 13.4 模型管理与设置页
+
+- `scripts/download_models.py`：`download` 增加 `progress_cb(done_bytes,total_bytes)` 与 `cancel_event`，取消时清理 `.part`；新增 `sd15_urls()`；`scripts/__init__.py` 允许 `from scripts.download_models import ...`。
+- `model_manager.py`：`JINGYING_MODEL_DIR`、`JINGYING_LAMA_PATH`、`JINGYING_SD15_DIR` 动态读取；状态区分缺失/损坏（文件大小不符或校验失败）/已就绪；`download_model(name, progress_cb, cancel_event)` 统一封装。
+- `settings_page.py`：模型卡片支持校验/修复、删除后重新下载、打开位置；临时目录（写 env TMP/TEMP、`tempfile.tempdir`、QSettings `tempDir`，下次启动由 `prefs.apply_saved_temp_dir()` 生效）；展示版本/Python/设备/FFmpeg/模型目录；导出诊断 `outputs/diagnostics/jingying_diagnostic_YYYYMMDD_HHMMSS.txt` 并打开目录。
+
+### 13.5 主窗口、文件分派与最近文件
+
+- 导航变为 9 页：去水印(0)、快速高清(1)、格式转换(2)、分离音视频(3)、AI 换装(4)、文稿净化(5)、批量处理(6)、设置与模型(7)、API 与 MCP(8)。
+- 左侧「最近文件」按钮弹出菜单（最多 8 条，不存在/失败项置灰，含清除记录）；各页成功载入后调用 `recent.add_recent`。
+- 全局拖放 `load_path`：图片/视频→去水印；gif/音频→格式转换；`.docx/.txt/.md/.markdown`→文稿净化；HTML/RTF→格式转换；其他不支持的格式提示；多文件/文件夹→批量页。单文件/单路径拖放走 `load_path`，其余走批量页。
+- 各任务页结果成功后启用「打开输出位置」按钮（`shared.open_in_explorer`），据 `_last_output` 控制。
+
+### 13.6 单实例（app/main.py）
+
+- 第二实例前置检查（导入 MainWindow 之前）：`QLockFile(C:\Users\chuqi\.jingying_workbench.lock)` 加锁失败 → 用 `QLocalSocket` 连接 `JingYingWorkbenchSingleInstance-v1` 发送 `activate` 后退出，不加载 UI。
+- 首实例创建 MainWindow 前先 `QLocalServer.listen("JingYingWorkbenchSingleInstance-v1")`；收到连接后唤起并激活窗口。
+- 环境变量 `JINGYING_MULTI_INSTANCE=1` 可跳过单实例检查。
+
+### 13.7 主题 QSS 补齐
+
+- `theme.py` 增加 `QTableWidget`、`QListWidget`、`QHeaderView::section`、`QMenu`、`QMenu::item` 样式，覆盖批量表格、最近文件菜单等新控件。
+
+### 13.8 测试与版本
+
+- 新增 `tests/test_v050.py` 13 例；更新 `tests/conftest.py`（会话级 autouse 恢复 QSettings `recentFiles`/`tempDir`）、`tests/test_workbench_gui.py`（9 页、API 索引 8）。全量 `45 passed`（以最新运行记录为准）。
+- 版本：`app/__init__.py`、`pyproject.toml`、`app/mcp_server.py::SERVER_VERSION`、`docs/MCP_PLUGIN.md` 更新为 `0.5.0`。
+
+### 13.9 尚未验证 / 后续
+
+- **安装包未实际构建**：`.venv` 中无 PyInstaller，只提供 `scripts/build_windows.ps1` 与 `docs/PACKAGING.md`；模型目录、FFmpeg 与打包体积需首次构建后核对。
+- 在线 AI 图像能力仍按用户要求暂不做。
+- 去马赛克、隐私打码、OCR 自动选区、移动水印跟踪、HD/转换前后对比、文稿差异高亮、长视频断点续跑仍待后续实现。

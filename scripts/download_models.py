@@ -68,35 +68,68 @@ def verify(path: Path, spec: dict) -> bool:
     return sha256_file(path) == spec["sha256"]
 
 
-def download(url: str, dest: Path, expected_size: int) -> None:
+def download(
+    url: str,
+    dest: Path,
+    expected_size: int,
+    *,
+    progress_cb=None,
+    cancel_event=None,
+) -> None:
+    """下载单个文件到 dest；支持进度回调 progress_cb(done_bytes, total_bytes) 与取消。"""
     part = dest.with_suffix(dest.suffix + ".part")
     part.unlink(missing_ok=True)
     req = urllib.request.Request(url, headers={"User-Agent": "JingYing-model-downloader/1.0"})
-    with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as f:
-        total = int(resp.headers.get("Content-Length") or expected_size)
-        done = 0
-        last_pct = -1
-        while True:
-            chunk = resp.read(1024 * 1024)
-            if not chunk:
-                break
-            f.write(chunk)
-            done += len(chunk)
-            pct = int(done * 100 / max(1, total))
-            if pct >= last_pct + 5 or done == total:
-                last_pct = pct
-                print(f"\r下载中 {done / 1024**2:.1f}/{total / 1024**2:.1f} MB（{pct}%）", end="", flush=True)
-    print()
-    if part.stat().st_size != expected_size:
-        part.unlink(missing_ok=True)
-        raise RuntimeError(f"文件大小不符：{part.stat().st_size} != {expected_size}")
-    os.replace(part, dest)
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as f:
+            total = int(resp.headers.get("Content-Length") or expected_size)
+            done = 0
+            last_pct = -1
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RuntimeError("下载已取消")
+                chunk = resp.read(1024 * 1024)
+                if not chunk:
+                    break
+                f.write(chunk)
+                done += len(chunk)
+                if progress_cb is not None:
+                    progress_cb(done, total)
+                pct = int(done * 100 / max(1, total))
+                if progress_cb is None and (pct >= last_pct + 5 or done == total):
+                    last_pct = pct
+                    print(f"\r下载中 {done / 1024**2:.1f}/{total / 1024**2:.1f} MB（{pct}%）", end="", flush=True)
+        if progress_cb is None:
+            print()
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("下载已取消")
+        if part.stat().st_size != expected_size:
+            raise RuntimeError(f"文件大小不符：{part.stat().st_size} != {expected_size}")
+        os.replace(part, dest)
+    except BaseException:
+        try:
+            part.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
-def _download_one(dest: Path, size: int, sha256: str, urls: list[str], *, force: bool, check_only: bool) -> bool:
+def _download_one(
+    dest: Path,
+    size: int,
+    sha256: str,
+    urls: list[str],
+    *,
+    force: bool,
+    check_only: bool,
+    progress_cb=None,
+    cancel_event=None,
+) -> bool:
     spec = {"size": size, "sha256": sha256}
     if not force and verify(dest, spec):
         print(f"已存在且校验通过：{dest}")
+        if progress_cb is not None:
+            progress_cb(size, size)
         return True
     if check_only:
         print(f"校验失败或文件缺失：{dest}", file=sys.stderr)
@@ -104,34 +137,63 @@ def _download_one(dest: Path, size: int, sha256: str, urls: list[str], *, force:
     dest.parent.mkdir(parents=True, exist_ok=True)
     errors: list[str] = []
     for url in urls:
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("下载已取消")
         try:
             print(f"下载 {dest.name}（{size / 1024**2:.1f} MB）\n来源：{url}", flush=True)
-            download(url, dest, size)
+            download(url, dest, size, progress_cb=progress_cb, cancel_event=cancel_event)
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("下载已取消")
             if verify(dest, spec):
                 print(f"完成：{dest}\nSHA256：{sha256}", flush=True)
                 return True
             errors.append(f"{url} -> SHA256 校验失败")
         except Exception as exc:  # noqa: BLE001
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("下载已取消") from exc
             errors.append(f"{url} -> {exc}")
             print(f"\n该来源失败：{exc}", flush=True)
     print("所有来源均失败：\n" + "\n".join(errors), file=sys.stderr)
     return False
 
 
-def _download_sd15_inpaint(target_dir: Path, *, force: bool, check_only: bool) -> int:
+def sd15_urls(rel_path: str) -> list[str]:
     from urllib.parse import quote
 
+    return [
+        _SD15_BASE_URLS[0].format(repo=_SD15_REPO, path=quote(rel_path, safe="")),
+        _SD15_BASE_URLS[1].format(path=rel_path),
+    ]
+
+
+def _download_sd15_inpaint(target_dir: Path, *, force: bool, check_only: bool, progress_cb=None, cancel_event=None) -> int:
     model_dir = target_dir / "sd15-inpaint"
-    print(f"目标目录：{model_dir}\n总大小约 {sum(s for _, s, _ in SD15_INPAINT_FILES) / 1024**3:.2f} GB")
+    total_all = sum(s for _, s, _ in SD15_INPAINT_FILES)
+    print(f"目标目录：{model_dir}\n总大小约 {total_all / 1024**3:.2f} GB")
     ok_all = True
+    offset = 0
     for rel, size, sha in SD15_INPAINT_FILES:
         dest = model_dir / rel
-        urls = [
-            _SD15_BASE_URLS[0].format(repo=_SD15_REPO, path=quote(rel, safe="")),
-            _SD15_BASE_URLS[1].format(path=rel),
-        ]
-        if not _download_one(dest, size, sha, urls, force=force, check_only=check_only):
+        urls = sd15_urls(rel)
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("下载已取消")
+
+        def on_progress(done_bytes: int, total_bytes: int, _offset=offset, _size=size, _rel=rel) -> None:
+            if progress_cb is None:
+                return
+            frac = min(1.0, max(0.0, done_bytes / max(1, total_bytes)))
+            progress_cb(int(_offset + frac * _size), total_all, _rel)
+
+        try:
+            ok = _download_one(
+                dest, size, sha, urls, force=force, check_only=check_only,
+                progress_cb=on_progress, cancel_event=cancel_event,
+            )
+        except RuntimeError:
+            raise
+        if not ok:
             ok_all = False
+        offset += size
     return 0 if ok_all else 1
 
 

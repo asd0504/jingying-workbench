@@ -35,16 +35,19 @@ from app.ui.pages.shared import (
     MainCard,
     SideCard,
     header_block,
+    open_in_explorer,
     path_label,
     section_label,
     wrap_progress,
 )
+from app.ui.recent import add_recent
 
 
 class ConvertPage(BaseTaskPage):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.input_path: str | None = None
+        self._last_output: str | None = None
         self.last_dir = Path.home() / "Downloads"
         self._build_ui()
 
@@ -102,13 +105,25 @@ class ConvertPage(BaseTaskPage):
         self.convert_btn.setEnabled(False)
         self.convert_btn.clicked.connect(self._on_convert)
         side.body.addWidget(self.convert_btn)
+        self.open_out_btn = QPushButton("打开输出位置")
+        self.open_out_btn.setObjectName("toolBtn")
+        self.open_out_btn.setEnabled(False)
+        self.open_out_btn.clicked.connect(self._open_output)
+        side.body.addWidget(self.open_out_btn)
         self.progress_bar = self.make_progress_bar()
         side.body.addWidget(self.progress_bar)
         side.body.addLayout(self.make_status_area())
         side.body.addStretch(1)
 
     def controls_for_busy(self) -> list:
-        return [self.open_btn, self.format_combo, self.quality_spin, self.fast_check, self.convert_btn]
+        return [self.open_btn, self.format_combo, self.quality_spin, self.fast_check, self.convert_btn, self.open_out_btn]
+
+    def _open_output(self) -> None:
+        if self._last_output:
+            try:
+                open_in_explorer(self._last_output)
+            except Exception as exc:  # noqa: BLE001
+                self._set_status(f"打开输出位置失败：{exc}")
 
     def _pick_file(self) -> None:
         exts = sorted(IMAGE_SUFFIXES | AUDIO_SUFFIXES | VIDEO_SUFFIXES | DOCUMENT_SUFFIXES)
@@ -127,10 +142,11 @@ class ConvertPage(BaseTaskPage):
         if kind == "unknown":
             QMessageBox.information(self, "不支持的格式", "请选择图片、音频、视频或文稿文件（DOCX/TXT/MD/HTML/RTF）。")
             return
-        if kind == "video" and p.suffix.lower() == ".gif":
-            kind = "video"
         self.input_path = str(p)
+        self._last_output = None
+        self.open_out_btn.setEnabled(False)
         self.last_dir = p.parent
+        add_recent(str(p))
         self.info_label.setText(f"{p.name}\n{describe_media(p)}")
         self.format_combo.clear()
         formats = target_formats_for_kind(kind)
@@ -167,6 +183,7 @@ class ConvertPage(BaseTaskPage):
     def refresh_actions(self) -> None:
         self.convert_btn.setEnabled(bool(self.input_path) and not self._busy)
         self.open_btn.setEnabled(not self._busy)
+        self.open_out_btn.setEnabled(bool(self._last_output) and not self._busy)
 
     def _on_convert(self) -> None:
         if self._busy or not self.input_path:
@@ -210,6 +227,8 @@ class ConvertPage(BaseTaskPage):
             self.progress_bar.setValue(100)
             self._set_status(f"转换完成：{saved}")
             self.info_label.setText(f"{Path(src).name}\n{describe_media(src)}\n↓\n{Path(saved).name}\n{describe_media(saved)}")
+            self._last_output = str(saved)
+            self.open_out_btn.setEnabled(True)
 
         self.start_job(job, done)
         self._set_status("正在转换…")

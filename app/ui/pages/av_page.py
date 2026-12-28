@@ -26,10 +26,12 @@ from app.ui.pages.shared import (
     MainCard,
     SideCard,
     header_block,
+    open_in_explorer,
     path_label,
     section_label,
     wrap_progress,
 )
+from app.ui.recent import add_recent
 
 
 class AvSplitPage(BaseTaskPage):
@@ -37,6 +39,7 @@ class AvSplitPage(BaseTaskPage):
         super().__init__(parent)
         self.input_path: str | None = None
         self.track_count = 0
+        self._last_output: str | None = None
         self.last_dir = Path.home() / "Videos"
         self._build_ui()
 
@@ -113,6 +116,11 @@ class AvSplitPage(BaseTaskPage):
         self.run_btn.setEnabled(False)
         self.run_btn.clicked.connect(self._on_run)
         side.body.addWidget(self.run_btn)
+        self.open_out_btn = QPushButton("打开输出位置")
+        self.open_out_btn.setObjectName("toolBtn")
+        self.open_out_btn.setEnabled(False)
+        self.open_out_btn.clicked.connect(self._open_output)
+        side.body.addWidget(self.open_out_btn)
         self.progress_bar = self.make_progress_bar()
         side.body.addWidget(self.progress_bar)
         side.body.addLayout(self.make_status_area())
@@ -131,7 +139,15 @@ class AvSplitPage(BaseTaskPage):
             self.dir_edit,
             self.dir_btn,
             self.run_btn,
+            self.open_out_btn,
         ]
+
+    def _open_output(self) -> None:
+        if self._last_output:
+            try:
+                open_in_explorer(self._last_output)
+            except Exception as exc:  # noqa: BLE001
+                self._set_status(f"打开输出位置失败：{exc}")
 
     def _pick_file(self) -> None:
         pattern = " ".join(f"*{e}" for e in sorted(VIDEO_SUFFIXES))
@@ -162,6 +178,9 @@ class AvSplitPage(BaseTaskPage):
             return
         self.input_path = str(p)
         self.last_dir = p.parent
+        self._last_output = None
+        self.open_out_btn.setEnabled(False)
+        add_recent(str(p))
         self.track_count = len(info["audio_streams"])
         self.track_spin.setRange(1, max(1, self.track_count))
         self.track_spin.setValue(1)
@@ -190,6 +209,8 @@ class AvSplitPage(BaseTaskPage):
         any_choice = self.video_check.isChecked() or self.audio_check.isChecked()
         self.run_btn.setEnabled(loaded and any_choice and not self._busy)
         self.open_btn.setEnabled(not self._busy)
+        if hasattr(self, "open_out_btn"):
+            self.open_out_btn.setEnabled(bool(self._last_output) and not self._busy)
 
     def _on_run(self) -> None:
         if self._busy or not self.input_path:
@@ -228,6 +249,8 @@ class AvSplitPage(BaseTaskPage):
                 lines.append(f"音频：{result['audio']}")
             self._set_status("分离完成")
             self.info_label.setText("\n".join(lines))
+            self._last_output = result.get("video") or result.get("audio")
+            self.open_out_btn.setEnabled(bool(self._last_output))
 
         self.start_job(job, done)
         self._set_status("正在分离音视频…")

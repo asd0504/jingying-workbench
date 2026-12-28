@@ -71,11 +71,14 @@ DOCUMENT_LABELS = {
 
 def media_kind(path: str | os.PathLike[str]) -> str:
     suffix = Path(path).suffix.lower()
+    # GIF 可能是动图：统一按视频容器处理，避免被 Pillow 当作单帧静态图。
+    if suffix == ".gif":
+        return "video"
     if suffix in IMAGE_SUFFIXES:
         return "image"
     if suffix in AUDIO_SUFFIXES:
         return "audio"
-    if suffix in VIDEO_SUFFIXES or suffix == ".gif":
+    if suffix in VIDEO_SUFFIXES:
         return "video"
     if suffix in DOCUMENT_SUFFIXES:
         return "document"

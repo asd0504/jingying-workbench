@@ -8,6 +8,23 @@ import pytest
 from PIL import Image, ImageDraw
 
 from app.runtime.ffmpeg import find_ffmpeg
+from PySide6.QtCore import QSettings
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _preserve_user_qsettings():
+    """测试期间修改的主题/最近文件/临时目录设置，在会话结束后恢复。"""
+    s = QSettings("JingYing", "JingYingWorkbench")
+    saved = {k: s.value(k) for k in ("recentFiles", "tempDir")}
+    try:
+        yield
+    finally:
+        for key, val in saved.items():
+            if val is None:
+                s.remove(key)
+            else:
+                s.setValue(key, val)
+        s.sync()
 
 
 def _gradient(w: int, h: int, phase: float = 0.0) -> np.ndarray:

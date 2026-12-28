@@ -27,7 +27,8 @@ from app.engines.doc_clean import (
     extract_document,
 )
 from app.engines.image_ops import default_output_path
-from app.ui.pages.shared import MainCard, SideCard, header_block, path_label, section_label
+from app.ui.pages.shared import MainCard, SideCard, header_block, open_in_explorer, path_label, section_label
+from app.ui.recent import add_recent
 
 
 class DocCleanPage(QWidget):
@@ -39,6 +40,7 @@ class DocCleanPage(QWidget):
         self._structured_text = ""
         self.last_dir = Path.home() / "Documents"
         self._last_clean = None
+        self._last_output: str | None = None
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -117,6 +119,11 @@ class DocCleanPage(QWidget):
         self.export_btn.setObjectName("primaryBtn")
         self.export_btn.clicked.connect(self._on_export)
         side.body.addWidget(self.export_btn)
+        self.open_out_btn = QPushButton("打开输出位置")
+        self.open_out_btn.setObjectName("toolBtn")
+        self.open_out_btn.setEnabled(False)
+        self.open_out_btn.clicked.connect(self._open_output)
+        side.body.addWidget(self.open_out_btn)
         side.body.addStretch(1)
 
         self.fix_check.toggled.connect(self._refresh_actions)
@@ -139,6 +146,9 @@ class DocCleanPage(QWidget):
             return
         self.input_path = str(Path(path))
         self.last_dir = Path(path).parent
+        self._last_output = None
+        self.open_out_btn.setEnabled(False)
+        add_recent(str(path))
         self.source_notes = list(info.notes)
         self._original_display = info.raw_text
         self._structured_text = info.structured_text or info.raw_text
@@ -254,6 +264,15 @@ class DocCleanPage(QWidget):
             lines.extend(result.notes)
         self.stats_label.setText("\n".join(lines))
         self.last_dir = out.parent
+        self._last_output = str(out)
+        self.open_out_btn.setEnabled(True)
+
+    def _open_output(self) -> None:
+        if self._last_output:
+            try:
+                open_in_explorer(self._last_output)
+            except Exception as exc:  # noqa: BLE001
+                self.stats_label.setText(f"打开输出位置失败：{exc}")
 
     def shutdown(self) -> None:
         pass

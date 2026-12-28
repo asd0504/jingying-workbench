@@ -29,10 +29,12 @@ from app.ui.pages.shared import (
     MainCard,
     SideCard,
     header_block,
+    open_in_explorer,
     path_label,
     section_label,
     wrap_progress,
 )
+from app.ui.recent import add_recent
 
 
 class QuickHdPage(BaseTaskPage):
@@ -40,6 +42,7 @@ class QuickHdPage(BaseTaskPage):
         super().__init__(parent)
         self.input_path: str | None = None
         self.kind: str | None = None
+        self._last_output: str | None = None
         self.src_size: tuple[int, int] | None = None
         self.last_dir = Path.home() / "Videos"
         self._build_ui()
@@ -113,16 +116,28 @@ class QuickHdPage(BaseTaskPage):
         self.hd_btn.setEnabled(False)
         self.hd_btn.clicked.connect(self._on_run)
         side.body.addWidget(self.hd_btn)
+        self.open_out_btn = QPushButton("打开输出位置")
+        self.open_out_btn.setObjectName("toolBtn")
+        self.open_out_btn.setEnabled(False)
+        self.open_out_btn.clicked.connect(self._open_output)
+        side.body.addWidget(self.open_out_btn)
         self.progress_bar = self.make_progress_bar()
         side.body.addWidget(self.progress_bar)
         side.body.addLayout(self.make_status_area())
         side.body.addStretch(1)
 
     def controls_for_busy(self) -> list:
-        return [self.open_btn, self.target_combo, self.scale_spin, self.crf_spin, self.sharpen_check, self.hd_btn]
+        return [self.open_btn, self.target_combo, self.scale_spin, self.crf_spin, self.sharpen_check, self.hd_btn, self.open_out_btn]
+
+    def _open_output(self) -> None:
+        if self._last_output:
+            try:
+                open_in_explorer(self._last_output)
+            except Exception as exc:  # noqa: BLE001
+                self._set_status(f"打开输出位置失败：{exc}")
 
     def _pick_file(self) -> None:
-        exts = sorted((IMAGE_SUFFIXES - {".gif"}) | VIDEO_SUFFIXES)
+        exts = sorted(IMAGE_SUFFIXES | VIDEO_SUFFIXES | {".gif"})
         pattern = " ".join(f"*{e}" for e in exts)
         path, _ = QFileDialog.getOpenFileName(
             self, "选择图片或视频", str(self.last_dir), f"图片/视频 ({pattern});;所有文件 (*)"
@@ -155,8 +170,11 @@ class QuickHdPage(BaseTaskPage):
             return
         self.input_path = str(p)
         self.kind = kind
+        self._last_output = None
+        self.open_out_btn.setEnabled(False)
         self.src_size = (w, h)
         self.last_dir = p.parent
+        add_recent(str(p))
         self.info_label.setText(f"{p.name}\n{w} × {h} · {extra}")
         self.crf_spin.setVisible(kind == "video")
         self._sync_rows()
@@ -211,6 +229,8 @@ class QuickHdPage(BaseTaskPage):
         self.scale_spin.setEnabled(self.target_combo.currentData() == "scale" and not self._busy)
         if hasattr(self, "crf_spin"):
             self.crf_spin.setEnabled(not self._busy)
+        if hasattr(self, "open_out_btn"):
+            self.open_out_btn.setEnabled(bool(self._last_output) and not self._busy)
 
     def _on_run(self) -> None:
         if self._busy or not self.input_path or not self.kind:
@@ -269,6 +289,8 @@ class QuickHdPage(BaseTaskPage):
             self.progress_bar.setRange(0, 100)
             self.progress_bar.setValue(100)
             self._set_status(f"快速高清完成：{saved}")
+            self._last_output = str(saved)
+            self.open_out_btn.setEnabled(True)
             if self.kind == "video":
                 try:
                     info = probe_video(saved)

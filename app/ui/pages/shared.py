@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -198,6 +201,23 @@ class BaseTaskPage(QWidget):
 
 def guess_initial_dir(pictures: bool = False) -> Path:
     return Path.home() / ("Pictures" if pictures else "Downloads")
+
+
+def open_in_explorer(path: str | os.PathLike[str]) -> None:
+    """在系统文件管理器中定位文件，或打开已有文件夹。"""
+    p = Path(path)
+    if sys.platform.startswith("win"):
+        if p.is_file():
+            subprocess.Popen(["explorer", "/select,", str(p)])
+        else:
+            p.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(p))  # type: ignore[attr-defined]
+        return
+    target = p if p.is_file() else p.parent if not p.exists() else p
+    if sys.platform == "darwin":
+        subprocess.Popen(["open", str(target)])
+    else:
+        subprocess.Popen(["xdg-open", str(target)])
 
 
 def wrap_progress(progress):

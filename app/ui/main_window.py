@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, Signal
+from PySide6.QtCore import QPoint, QSettings, Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
     QPushButton,
@@ -29,6 +30,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.engines.convert import media_kind
+from app.engines.doc_clean import SUPPORTED_DOC_SUFFIXES
 from app.engines.image_ops import (
     SUPPORTED_IMAGE_SUFFIXES,
     SUPPORTED_VIDEO_SUFFIXES,
@@ -48,10 +51,14 @@ from app.runtime.ffmpeg import extract_frame, probe_video
 from app.ui.canvas import ImageCanvas
 from app.ui.pages.api_page import ApiPage
 from app.ui.pages.av_page import AvSplitPage
+from app.ui.pages.batch_page import BatchPage
 from app.ui.pages.convert_page import ConvertPage
 from app.ui.pages.doc_page import DocCleanPage
 from app.ui.pages.hd_page import QuickHdPage
 from app.ui.pages.outfit_page import OutfitPage
+from app.ui.pages.shared import open_in_explorer
+from app.ui.pages.settings_page import SettingsPage
+from app.ui.recent import add_recent, clear_recent, recent_files
 from app.ui.theme import DEFAULT_THEME, THEME_NAMES, THEMES, apply_theme
 from app.ui.worker import Worker
 
@@ -85,6 +92,7 @@ class MainWindow(QMainWindow):
         self.video_time = 0.0
         self.preview_rgb = None
         self.last_dir = Path.home() / "Pictures"
+        self._last_output: str | None = None
 
         self._busy = False
         self._worker: Worker | None = None
@@ -124,7 +132,10 @@ class MainWindow(QMainWindow):
         self._nav_group = QButtonGroup(self)
         self._nav_group.setExclusive(True)
         self.nav_buttons: list[QPushButton] = []
-        self._page_titles = ["去水印", "快速高清", "格式转换", "分离音视频", "AI 换装", "文稿净化", "API 与 MCP"]
+        self._page_titles = [
+            "去水印", "快速高清", "格式转换", "分离音视频", "AI 换装", "文稿净化",
+            "批量处理", "设置与模型", "API 与 MCP",
+        ]
         nav_tips = [
             "图片 / 视频去水印",
             "Lanczos 快速放大到 1080p 等（不含 AI 超分）",
@@ -132,6 +143,8 @@ class MainWindow(QMainWindow):
             "无损分离无声视频与音频",
             "仅限 AI 生成图的服装局部重绘",
             "格式修正 + 去 AI 格式与水印",
+            "多文件 / 文件夹队列、暂停取消重试与工程预设",
+            "模型校验下载、临时目录与运行诊断",
             "接入 OpenAI 兼容 API 与 MCP 插件",
         ]
         for i, (title, tip) in enumerate(zip(self._page_titles, nav_tips)):
@@ -144,6 +157,12 @@ class MainWindow(QMainWindow):
             self.nav_buttons.append(btn)
             sb.addWidget(btn)
         sb.addStretch(1)
+        self.recent_btn = QPushButton("最近文件")
+        self.recent_btn.setObjectName("navBtn")
+        self.recent_btn.setToolTip("最近打开的文件（最多 8 个），点击直接载入")
+        self.recent_btn.clicked.connect(self._show_recent_menu)
+        sb.addWidget(self.recent_btn)
+        sb.addSpacing(4)
         theme_caption = QLabel("界面主题")
         theme_caption.setObjectName("sectionTitle")
         sb.addWidget(theme_caption)
@@ -358,6 +377,11 @@ class MainWindow(QMainWindow):
         self.export_btn.setObjectName("primaryBtn")
         self.export_btn.clicked.connect(self._on_export)
         side_layout.addWidget(self.export_btn)
+        self.open_out_btn = QPushButton("打开输出位置")
+        self.open_out_btn.setObjectName("toolBtn")
+        self.open_out_btn.setEnabled(False)
+        self.open_out_btn.clicked.connect(self._open_last_output)
+        side_layout.addWidget(self.open_out_btn)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
@@ -386,8 +410,13 @@ class MainWindow(QMainWindow):
         self.av_page = AvSplitPage(self)
         self.outfit_page = OutfitPage(self)
         self.doc_page = DocCleanPage(self)
+        self.batch_page = BatchPage(self)
+        self.settings_page = SettingsPage(self)
         self.api_page = ApiPage(self)
-        for page in (self.hd_page, self.convert_page, self.av_page, self.outfit_page, self.doc_page, self.api_page):
+        for page in (
+            self.hd_page, self.convert_page, self.av_page, self.outfit_page, self.doc_page,
+            self.batch_page, self.settings_page, self.api_page,
+        ):
             self.pages.addWidget(page)
         self.nav_buttons[0].setChecked(True)
         self.pages.setCurrentIndex(0)
@@ -467,6 +496,8 @@ class MainWindow(QMainWindow):
         self.video_time = 0.0
         self.preview_rgb = None
         self.info_label.setText("未选择文件")
+        self._last_output = None
+        self.open_out_btn.setEnabled(False)
         self.status_label.setText("")
         self.progress_bar.setVisible(False)
         self.progress_bar.setRange(0, 100)
@@ -494,26 +525,67 @@ class MainWindow(QMainWindow):
     def load_path(self, path: str) -> None:
         if self._busy:
             return
-        if hasattr(self, "pages") and self.pages.currentIndex() != 0:
-            self._switch_page(0)
         p = Path(path)
         suffix = p.suffix.lower()
+        kind = media_kind(p)
         if suffix in SUPPORTED_IMAGE_SUFFIXES:
+            if hasattr(self, "pages") and self.pages.currentIndex() != 0:
+                self._switch_page(0)
             if self.mode != "image":
                 self.mode = "image"
                 self._sync_mode_buttons()
             self._load_image(str(p))
         elif suffix in SUPPORTED_VIDEO_SUFFIXES:
+            if hasattr(self, "pages") and self.pages.currentIndex() != 0:
+                self._switch_page(0)
             if self.mode != "video":
                 self.mode = "video"
                 self._sync_mode_buttons()
             self._load_video(str(p))
+        elif suffix == ".gif" or kind == "audio":
+            self._switch_page(2)
+            self.convert_page.load_path(str(p))
+        elif suffix in (".docx", ".txt", ".md", ".markdown"):
+            self._switch_page(5)
+            self.doc_page.load_path(str(p))
+        elif suffix in SUPPORTED_DOC_SUFFIXES or kind == "document":
+            self._switch_page(2)
+            self.convert_page.load_path(str(p))
         else:
             QMessageBox.information(
                 self,
                 "不支持的格式",
-                "暂不支持该文件格式。\n图片支持：PNG / JPG / WebP / BMP / TIFF\n视频支持：MP4 / MOV / MKV / AVI / WebM 等",
+                "暂不支持该文件格式。\n"
+                "支持的类型：图片（PNG/JPG/WebP/GIF 等）、视频、音频与文稿（DOCX/TXT/MD/HTML/RTF）。\n"
+                "多个文件或文件夹可直接拖入主窗口，自动进入「批量处理」。",
             )
+
+    def _build_recent_menu(self) -> QMenu:
+        menu = QMenu(self)
+        items = recent_files()
+        if not items:
+            act = menu.addAction("暂无最近文件")
+            act.setEnabled(False)
+            return menu
+        for item in items:
+            p = Path(item)
+            label = f"{p.name}  ·  {p.parent.name}"
+            act = menu.addAction(label)
+            act.setToolTip(item)
+            act.setEnabled(p.exists())
+            act.triggered.connect(lambda checked=False, pp=item: self.load_path(pp))
+        menu.addSeparator()
+        clear_act = menu.addAction("清除最近记录")
+        clear_act.triggered.connect(self._clear_recent)
+        return menu
+
+    def _show_recent_menu(self) -> None:
+        menu = self._build_recent_menu()
+        menu.exec(self.recent_btn.mapToGlobal(QPoint(0, self.recent_btn.height())))
+
+    def _clear_recent(self) -> None:
+        clear_recent()
+        self._set_status("最近文件记录已清除。")
 
     def _load_image(self, path: str) -> None:
         try:
@@ -537,6 +609,7 @@ class MainWindow(QMainWindow):
         self._sync_mode_buttons()
         self._refresh_actions()
         self._set_status("图片已载入，请框选或涂抹要移除的水印区域。")
+        add_recent(path)
 
     def _load_video(self, path: str) -> None:
         try:
@@ -567,6 +640,7 @@ class MainWindow(QMainWindow):
         self._sync_mode_buttons()
         self._refresh_actions()
         self._set_status("视频已载入，请框选水印区域；可拖动时间轴切换画面查看。")
+        add_recent(path)
 
     # ---------- 时间轴 ----------
     def _update_time_label(self, t: float) -> None:
@@ -647,6 +721,16 @@ class MainWindow(QMainWindow):
         self.tool_eraser_btn.setEnabled(is_image and not self._busy)
         self.tool_rect_btn.setEnabled(not self._busy)
         self.time_slider.setEnabled(self.mode == "video" and loaded and not self._busy)
+        if hasattr(self, "open_out_btn"):
+            self.open_out_btn.setEnabled(bool(self._last_output) and not self._busy)
+
+    def _open_last_output(self) -> None:
+        if not self._last_output:
+            return
+        try:
+            open_in_explorer(self._last_output)
+        except Exception as exc:  # noqa: BLE001
+            self._set_status(f"打开输出位置失败：{exc}")
 
     def _set_status(self, text: str) -> None:
         self.status_label.setText(text)
@@ -804,6 +888,8 @@ class MainWindow(QMainWindow):
             self._show_base()
             self._refresh_actions()
             self._set_status(f"图片已导出：{payload['saved']}")
+            self._last_output = str(payload["saved"])
+            self.open_out_btn.setEnabled(True)
 
         self._start_worker(job, done)
 
@@ -859,6 +945,8 @@ class MainWindow(QMainWindow):
             self.progress_bar.setRange(0, 100)
             self.progress_bar.setValue(100)
             self._set_status(f"视频已导出：{saved}")
+            self._last_output = str(saved)
+            self.open_out_btn.setEnabled(True)
 
         self._start_worker(job, done)
 
@@ -935,9 +1023,15 @@ class MainWindow(QMainWindow):
 
     def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802
         urls = [u for u in event.mimeData().urls() if u.isLocalFile()]
-        if urls:
-            self.load_path(urls[0].toLocalFile())
-            event.acceptProposedAction()
+        if not urls:
+            return
+        paths = [u.toLocalFile() for u in urls]
+        if len(paths) > 1 or Path(paths[0]).is_dir():
+            self._switch_page(6)
+            self.batch_page.add_paths(paths)
+        else:
+            self.load_path(paths[0])
+        event.acceptProposedAction()
 
     def closeEvent(self, event) -> None:  # noqa: N802
         if self._worker is not None and self._worker.isRunning():
@@ -946,7 +1040,10 @@ class MainWindow(QMainWindow):
             if not self._worker.wait(6000):
                 self._worker.terminate()
                 self._worker.wait(1000)
-        for page in (self.hd_page, self.convert_page, self.av_page, self.outfit_page, self.doc_page, self.api_page):
+        for page in (
+            self.hd_page, self.convert_page, self.av_page, self.outfit_page, self.doc_page,
+            self.batch_page, self.settings_page, self.api_page,
+        ):
             try:
                 page.shutdown()
             except Exception:

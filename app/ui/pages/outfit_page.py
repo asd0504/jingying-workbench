@@ -42,7 +42,8 @@ from app.engines.outfit import (
     model_ready,
 )
 from app.ui.canvas import ImageCanvas
-from app.ui.pages.shared import BaseTaskPage, MainCard, SideCard, section_label
+from app.ui.pages.shared import BaseTaskPage, MainCard, SideCard, open_in_explorer, section_label
+from app.ui.recent import add_recent
 
 
 class OutfitPage(BaseTaskPage):
@@ -54,6 +55,7 @@ class OutfitPage(BaseTaskPage):
         self.image_format = ""
         self.preview_rgb = None
         self.preview_meta: dict | None = None
+        self._last_output: str | None = None
         self.last_dir = Path.home() / "Pictures"
         self._build_ui()
         self._refresh_model_status()
@@ -214,6 +216,11 @@ class OutfitPage(BaseTaskPage):
         self.export_btn.setObjectName("primaryBtn")
         self.export_btn.clicked.connect(self._on_export)
         side.body.addWidget(self.export_btn)
+        self.open_out_btn = QPushButton("打开输出位置")
+        self.open_out_btn.setObjectName("toolBtn")
+        self.open_out_btn.setEnabled(False)
+        self.open_out_btn.clicked.connect(self._open_output)
+        side.body.addWidget(self.open_out_btn)
 
         self.progress_bar = self.make_progress_bar()
         side.body.addWidget(self.progress_bar)
@@ -299,8 +306,16 @@ class OutfitPage(BaseTaskPage):
             self.show_orig_btn,
             self.preview_btn,
             self.export_btn,
+            self.open_out_btn,
             self.model_btn,
         ]
+
+    def _open_output(self) -> None:
+        if self._last_output:
+            try:
+                open_in_explorer(self._last_output)
+            except Exception as exc:  # noqa: BLE001
+                self._set_status(f"打开输出位置失败：{exc}")
 
     def _pick_file(self) -> None:
         pattern = " ".join(f"*{e}" for e in sorted(SUPPORTED_IMAGE_SUFFIXES))
@@ -324,6 +339,9 @@ class OutfitPage(BaseTaskPage):
         self.image_alpha = alpha
         self.image_format = fmt
         self.last_dir = Path(path).parent
+        self._last_output = None
+        self.open_out_btn.setEnabled(False)
+        add_recent(str(path))
         self.canvas.set_mode("image")
         self.canvas.set_tool("brush")
         self.tool_brush_btn.setChecked(True)
@@ -413,6 +431,8 @@ class OutfitPage(BaseTaskPage):
         self.preview_btn.setEnabled(can_generate)
         self.export_btn.setEnabled(can_generate)
         self.open_btn.setEnabled(not self._busy)
+        if hasattr(self, "open_out_btn"):
+            self.open_out_btn.setEnabled(bool(self._last_output) and not self._busy)
         self.show_orig_btn.setEnabled(loaded and self.preview_rgb is not None and not self._busy)
         self.undo_btn.setEnabled(loaded and not self._busy and (has_mask or bool(self.canvas._undo)))
         self.clear_btn.setEnabled(has_mask and not self._busy)
@@ -544,6 +564,7 @@ class OutfitPage(BaseTaskPage):
             self.progress_bar.setRange(0, 100)
             self.progress_bar.setValue(100)
             self._set_status(f"已导出：{payload['saved']}（seed={result['seed']}）")
+            self._last_output = str(payload["saved"])
             self.refresh_actions()
 
         self.start_job(job, done)

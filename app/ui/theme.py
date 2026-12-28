@@ -55,6 +55,15 @@ QComboBox:focus, QLineEdit:focus, QPlainTextEdit:focus {{ border-color: {focus_b
 QComboBox::drop-down {{ border: none; width: 20px; }}
 QComboBox QAbstractItemView {{ background: {surface}; color: {text}; border: 1px solid {border_soft}; selection-background-color: {selection}; selection-color: {text_strong}; outline: none; }}
 QPlainTextEdit {{ padding: 8px; font-size: 13px; }}
+QTableWidget, QListWidget {{ background: {input_bg}; alternate-background-color: {surface}; border: 1px solid {border}; border-radius: 8px; gridline-color: {border}; outline: none; }}
+QTableWidget::item, QListWidget::item {{ padding: 4px 6px; color: {text}; }}
+QTableWidget::item:selected, QListWidget::item:selected {{ background: {selection}; color: {text_strong}; }}
+QHeaderView::section {{ background: {surface}; color: {section}; border: none; border-bottom: 1px solid {border}; padding: 6px 8px; font-weight: 700; }}
+QMenu {{ background: {surface}; color: {text}; border: 1px solid {border_soft}; border-radius: 8px; padding: 4px; }}
+QMenu::item {{ padding: 6px 18px 6px 12px; border-radius: 6px; }}
+QMenu::item:selected {{ background: {soft_bg}; color: {soft_text}; }}
+QMenu::item:disabled {{ color: {disabled_text}; }}
+QMenu::separator {{ height: 1px; background: {border}; margin: 4px 6px; }}
 QTabWidget::pane {{ border: 1px solid {tab_border}; border-radius: 8px; background: {surface}; top: -1px; }}
 QTabBar::tab {{ background: transparent; border: none; padding: 7px 14px; color: {text_muted}; font-weight: 500; }}
 QTabBar::tab:selected {{ color: {soft_text}; font-weight: 700; border-bottom: 2px solid {primary}; }}
