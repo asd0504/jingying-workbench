@@ -1,7 +1,7 @@
 [project]
 name = "watermark-mosaic-studio"
-version = "0.1.0"
-description = "净影 · 本地离线的去水印与去马赛克桌面工具（架构阶段）"
+version = "0.2.0"
+description = "净影 · 本地离线的去水印与去马赛克桌面工具"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
