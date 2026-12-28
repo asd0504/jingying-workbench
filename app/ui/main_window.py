@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSlider,
     QSpinBox,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -44,26 +45,12 @@ from app.engines.video_pipeline import (
 from app.runtime.device import device_summary
 from app.runtime.ffmpeg import extract_frame, probe_video
 from app.ui.canvas import ImageCanvas
-
-
-class Worker(QThread):
-    progress = Signal(int, int, str)
-    succeeded = Signal(object)
-    failed = Signal(str)
-
-    def __init__(self, fn, parent=None) -> None:
-        super().__init__(parent)
-        self._fn = fn
-
-    def run(self) -> None:  # noqa: D401
-        try:
-            result = self._fn(lambda done, total, msg="": self.progress.emit(int(done), int(total), str(msg)))
-            self.succeeded.emit(result)
-        except Exception as exc:  # noqa: BLE001 - 由主线程统一展示
-            message = str(exc) or exc.__class__.__name__
-            if isinstance(exc, CancelledError):
-                message = "已取消"
-            self.failed.emit(message)
+from app.ui.pages.av_page import AvSplitPage
+from app.ui.pages.convert_page import ConvertPage
+from app.ui.pages.doc_page import DocCleanPage
+from app.ui.pages.hd_page import QuickHdPage
+from app.ui.pages.outfit_page import OutfitPage
+from app.ui.worker import Worker
 
 
 def _fmt_time(sec: float) -> str:
@@ -76,9 +63,9 @@ def _fmt_time(sec: float) -> str:
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("净影 · 去水印工作台")
-        self.resize(1280, 840)
-        self.setMinimumSize(1040, 720)
+        self.setWindowTitle("净影 · 桌面工作台")
+        self.resize(1360, 860)
+        self.setMinimumSize(1120, 740)
         self.setAcceptDrops(True)
 
         self.mode = "image"
@@ -108,26 +95,72 @@ class MainWindow(QMainWindow):
         root = QWidget()
         root.setObjectName("root")
         self.setCentralWidget(root)
-        outer = QVBoxLayout(root)
-        outer.setContentsMargins(18, 14, 18, 16)
+        shell = QHBoxLayout(root)
+        shell.setContentsMargins(0, 0, 0, 0)
+        shell.setSpacing(0)
+
+        # 左侧导航栏
+        sidebar = QFrame()
+        sidebar.setObjectName("sideBar")
+        sidebar.setFixedWidth(200)
+        sb = QVBoxLayout(sidebar)
+        sb.setContentsMargins(14, 18, 12, 16)
+        sb.setSpacing(6)
+        brand = QLabel("净影")
+        brand.setObjectName("appTitle")
+        brand_sub = QLabel("桌面工作台 · 本地优先")
+        brand_sub.setObjectName("appSubtitle")
+        brand_sub.setWordWrap(True)
+        sb.addWidget(brand)
+        sb.addWidget(brand_sub)
+        sb.addSpacing(14)
+        self._nav_group = QButtonGroup(self)
+        self._nav_group.setExclusive(True)
+        self.nav_buttons: list[QPushButton] = []
+        self._page_titles = ["去水印", "快速高清", "格式转换", "分离音视频", "AI 换装", "文稿净化"]
+        nav_tips = [
+            "图片 / 视频去水印",
+            "Lanczos 快速放大到 1080p 等（不含 AI 超分）",
+            "图片 / 音频 / 视频格式互转",
+            "无损分离无声视频与音频",
+            "仅限 AI 生成图的服装局部重绘",
+            "格式修正 + 去 AI 格式与水印",
+        ]
+        for i, (title, tip) in enumerate(zip(self._page_titles, nav_tips)):
+            btn = QPushButton(title)
+            btn.setObjectName("navBtn")
+            btn.setCheckable(True)
+            btn.setToolTip(tip)
+            btn.clicked.connect(lambda checked=False, idx=i: self._switch_page(idx))
+            self._nav_group.addButton(btn)
+            self.nav_buttons.append(btn)
+            sb.addWidget(btn)
+        sb.addStretch(1)
+        self.device_label = QLabel(device_summary())
+        self.device_label.setObjectName("deviceLabel")
+        self.device_label.setWordWrap(True)
+        sb.addWidget(self.device_label)
+        shell.addWidget(sidebar)
+
+        self.pages = QStackedWidget()
+        self.pages.setObjectName("pages")
+        shell.addWidget(self.pages, 1)
+
+        self.watermark_page = QWidget()
+        self.pages.addWidget(self.watermark_page)
+        outer = QVBoxLayout(self.watermark_page)
+        outer.setContentsMargins(20, 14, 20, 16)
         outer.setSpacing(12)
 
-        # 顶栏
+        # 去水印页顶栏
         top = QFrame()
         top.setObjectName("topBar")
         top_layout = QHBoxLayout(top)
         top_layout.setContentsMargins(4, 0, 4, 0)
         top_layout.setSpacing(10)
-
-        title_box = QVBoxLayout()
-        title_box.setSpacing(1)
-        title = QLabel("净影")
-        title.setObjectName("appTitle")
-        subtitle = QLabel("本地 AI 去水印 · 图片 / 视频")
-        subtitle.setObjectName("appSubtitle")
-        title_box.addWidget(title)
-        title_box.addWidget(subtitle)
-        top_layout.addLayout(title_box)
+        wm_title = QLabel("去水印")
+        wm_title.setObjectName("pageTitle")
+        top_layout.addWidget(wm_title)
         top_layout.addStretch(1)
 
         self.mode_image_btn = QPushButton("图片去水印")
@@ -327,10 +360,27 @@ class MainWindow(QMainWindow):
         side_layout.addLayout(status_row)
 
         side_layout.addStretch(1)
-        self.device_label = QLabel(device_summary())
-        self.device_label.setObjectName("deviceLabel")
-        self.device_label.setWordWrap(True)
-        side_layout.addWidget(self.device_label)
+
+        # 其余工作台页面
+        self.hd_page = QuickHdPage(self)
+        self.convert_page = ConvertPage(self)
+        self.av_page = AvSplitPage(self)
+        self.outfit_page = OutfitPage(self)
+        self.doc_page = DocCleanPage(self)
+        for page in (self.hd_page, self.convert_page, self.av_page, self.outfit_page, self.doc_page):
+            self.pages.addWidget(page)
+        self.nav_buttons[0].setChecked(True)
+        self.pages.setCurrentIndex(0)
+
+    def _switch_page(self, index: int) -> None:
+        if index < 0 or index >= self.pages.count():
+            return
+        self.pages.setCurrentIndex(index)
+        for i, btn in enumerate(self.nav_buttons):
+            btn.blockSignals(True)
+            btn.setChecked(i == index)
+            btn.blockSignals(False)
+        self.setWindowTitle(f"净影 · {self._page_titles[index]}")
 
     # ---------- 模式与素材 ----------
     def _sync_mode_buttons(self) -> None:
@@ -403,6 +453,8 @@ class MainWindow(QMainWindow):
     def load_path(self, path: str) -> None:
         if self._busy:
             return
+        if hasattr(self, "pages") and self.pages.currentIndex() != 0:
+            self._switch_page(0)
         p = Path(path)
         suffix = p.suffix.lower()
         if suffix in SUPPORTED_IMAGE_SUFFIXES:
@@ -563,6 +615,8 @@ class MainWindow(QMainWindow):
         self.open_btn.setEnabled(not busy)
         self.mode_image_btn.setEnabled(not busy)
         self.mode_video_btn.setEnabled(not busy)
+        for btn in getattr(self, "nav_buttons", []):
+            btn.setEnabled(not busy)
         self.canvas.setEnabled(not busy)
         self.progress_bar.setVisible(busy)
         self.cancel_btn.setVisible(busy)
@@ -851,4 +905,9 @@ class MainWindow(QMainWindow):
             if not self._worker.wait(6000):
                 self._worker.terminate()
                 self._worker.wait(1000)
+        for page in (self.hd_page, self.convert_page, self.av_page, self.outfit_page, self.doc_page):
+            try:
+                page.shutdown()
+            except Exception:
+                pass
         event.accept()

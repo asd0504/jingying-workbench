@@ -376,3 +376,64 @@ ffprobe 获取元数据（分辨率/帧率/时长/旋转/音轨/码率）
 2. **优先顺序**：是否按「图片去水印 → 视频去水印 → 去马赛克 → 可选加马赛克」推进？还是你最急需的是视频去水印？
 3. **模型分发**：安装包默认不带模型、首次在软件内按需下载（安装包小、需联网一次），还是做一个离线全量包（体积大）？
 4. **“去马赛克”范围**：只做去马赛克，还是同时保留“给图片/视频加马赛克/隐私打码”作为辅助功能？
+
+---
+
+## 11. v0.3.0 工作台落地补充（2026-12-28）
+
+> 第 1–10 节为立项时的规划；以下为实际实现后的结构与运行方式。
+
+### 11.1 分层与页面
+
+```
+app/main.py
+└─ app/ui/main_window.py（MainWindow：左侧导航 sideBar + QStackedWidget 六页）
+   ├─ 0 去水印（原图片/视频页面，保留全部测试属性）
+   ├─ 1 QuickHdPage（app/ui/pages/hd_page.py）
+   ├─ 2 ConvertPage（convert_page.py）
+   ├─ 3 AvSplitPage（av_page.py）
+   ├─ 4 OutfitPage（outfit_page.py）
+   └─ 5 DocCleanPage（doc_page.py）
+      公共：app/ui/pages/shared.py（BaseTaskPage / MainCard / SideCard）
+            app/ui/worker.py（QThread Worker：progress/succeeded/failed）
+app/engines/：
+  common.py        ffprobe/ffmpeg 进度管道、取消、唯一路径、原子输出
+  convert.py       图片 Pillow；音视频 FFmpeg 流复制/重编码
+  quick_hd.py      Lanczos 快速高清（图片 Pillow / 视频 FFmpeg）
+  av_split.py      无声视频 + 音频分离
+  doc_clean.py     文稿净化与 DOCX 重建
+  outfit.py        SD1.5 Inpainting 换装
+  lama.py / image_ops.py / video_pipeline.py（原有去水印）
+app/runtime/：device.py（设备探测）、ffmpeg.py（FFmpeg 封装）
+app/cli.py：image / video / info / convert / hd / split / doc
+```
+
+所有长任务经 `Worker(QThread)` 在后台执行，引擎通过 `progress_cb(pct, msg)` 和 `cancel_event` 汇报/取消；输出先写同目录 `*.part.<ext>` 再 `os.replace` 原子替换，失败/取消自动清理；任何模块都不覆盖原文件。
+
+### 11.2 各模块运行原理
+
+| 模块 | 处理链路 | 关键参数/边界 |
+| --- | --- | --- |
+| 去水印 | 选区 mask → 外扩 ROI → LaMa TorchScript → 羽化贴回；视频叠 Farneback 光流时序融合 | 仅处理授权素材；视频固定 ROI |
+| 快速高清 | 图片：Pillow LANCZOS 缩放 → 可选 UnsharpMask → 保存；视频：FFmpeg `scale=tw:th:flags=lanczos` + 可选 `unsharp` → libx264 CRF18 → faststart | `compute_target` 优先 `scale`，否则按短边；目标不能小于等于源；**不是 AI 超分** |
+| 格式转换 | 按源/目标扩展名选管线：图片 Pillow；音频/视频 FFmpeg `-c copy` 优先，不兼容自动回退编码；GIF 用 palettegen/paletteuse | 保持 EXIF 方向；JPG/BMP 透明底合成白底；输出不覆盖；视频→音频可用，图片↔视频不允许 |
+| 分离音视频 | 无声视频 `-map 0:v:0 -an -c:v copy`（失败回退 libx264）；音频 `-map 0:a:N -vn -c:a copy`（按源编码选扩展名，失败回退 AAC m4a） | 同名输出自动 `_1/_2`；支持多音轨序号；无声源禁止导出音频 |
+| AI 换装 | SD1.5 Inpainting：原图+蒙版缩到 8 的倍数（max_side 768/640/512 重试）→ diffusers pipeline CUDA FP16 → 缩回原尺寸 → 蒙版微扩+羽化贴回 | 仅限 AI 图，必须勾选确认；元数据检测为线索；CUDA 关键设置：VAE slicing/tiling、TF32、**关闭 attention slicing**；6GB 实测峰值约 2.2GB |
+| 文稿净化 | 读取（DOCX 保留标题级别/表格/文本框；TXT/MD 自动编码探测）→ `clean_text`（去 AI 声明/标签、Markdown 标记、Emoji、HTML 注释/标签、不可见字符；中文标点/空格/重复标点/中文括号规范化）→ 重建 A4 中文排版 DOCX 或 UTF-8-SIG TXT | 一个入口输出一个文件；DOCX 重建后不含原页眉页脚/水印/图片；至少启用一个子选项；不处理 `.doc` |
+
+### 11.3 依赖变化（v0.3.0）
+
+- 文稿：`python-docx==1.2.0`、`lxml==6.2.1`
+- 离线换装：`diffusers==0.43.0`、`transformers==5.27.1`、`accelerate==1.16.0`、`safetensors==0.8.0`（配合原 torch 2.11.0+cu128）
+- 在线预留（未接入）：`httpx==0.29.0`、`keyring==25.7.0`、`pywin32-ctypes==0.2.3`
+
+### 11.4 模型
+
+- LaMa：`models/lama.pt`；下载/校验 `scripts/download_models.py --name lama`。
+- SD1.5 Inpainting：`models/sd15-inpaint/`（13 文件，2,134,223,289 bytes，ModelScope 主源，逐文件 SHA256 校验）；下载/校验 `scripts/download_models.py --name sd15-inpaint [--check]`；可用 `JINGYING_SD15_DIR` 覆盖路径；模型文件缺失时 AI 换装页禁用生成并提示下载。
+
+### 11.5 尚未实现 / 后续
+
+- 在线+离线双模式：方案见 `docs/ONLINE_OFFLINE_PLAN.md`，Provider、API Key 管理、在线/离线切换 UI 未接。
+- AI 超分（Real-ESRGAN 等）暂缓，快速高清仅 Lanczos。
+- 在线换装、服装参考图、批量任务队列、工程文件、安装包打包（PyInstaller+NSIS）尚未做。

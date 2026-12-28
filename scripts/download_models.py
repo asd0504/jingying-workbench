@@ -1,8 +1,9 @@
 """下载净影所需的模型权重并做 SHA256 校验。
 
 用法：
-    python scripts/download_models.py            # 下载 LaMa（默认）
-    python scripts/download_models.py --check    # 仅校验本地模型
+    python scripts/download_models.py                      # 下载 LaMa（默认）
+    python scripts/download_models.py --name sd15-inpaint  # 下载 SD1.5 Inpainting FP16
+    python scripts/download_models.py --check              # 仅校验本地模型
 """
 
 from __future__ import annotations
@@ -29,6 +30,28 @@ MODELS = {
         "note": "LaMa big-lama TorchScript（Apache-2.0，模型卡见源仓库）",
     },
 }
+
+# SD1.5 Inpainting FP16（不含 safety_checker，节省约 608MB 与显存），来源 ModelScope 镜像
+_SD15_REPO = "AI-ModelScope/stable-diffusion-inpainting"
+_SD15_BASE_URLS = [
+    "https://www.modelscope.cn/api/v1/models/{repo}/repo?Revision=master&FilePath={path}",
+    "https://hf-mirror.com/stable-diffusion-v1-5/stable-diffusion-inpainting/resolve/main/{path}",
+]
+SD15_INPAINT_FILES = [
+    ("model_index.json", 548, "636d700de8970a70f02b91d433ad949dc2ceb750f39ba0cf2cf39ef0b0b9d1e4"),
+    ("scheduler/scheduler_config.json", 313, "8b457848b74deeeab2a967b75048dd2cb6f393cfc17751eca1b5ec655cff0183"),
+    ("text_encoder/config.json", 617, "845df614cb9327ae7bbea027316246fae917827407da6df13572e41b5f93b4cc"),
+    ("tokenizer/merges.txt", 524619, "9fd691f7c8039210e0fced15865466c65820d09b63988b0174bfe25de299051a"),
+    ("tokenizer/special_tokens_map.json", 472, "c4864a9376a8401918425bed71fc14fc0e81f9b59ec45c1cf96cccb2df508eac"),
+    ("tokenizer/tokenizer_config.json", 806, "00439066fcba73de57644cf41e4e3b9f2dbb09d7f3fc2005898ba52399045882"),
+    ("tokenizer/vocab.json", 1059962, "e089ad92ba36837a0d31433e555c8f45fe601ab5c221d4f607ded32d9f7a4349"),
+    ("vae/config.json", 552, "4cd0ce4803567837175fbb8412689fe77d069c1ef8171beb83979db309a8bad5"),
+    ("vae/diffusion_pytorch_model.fp16.safetensors", 167335342, "4fbcf0ebe55a0984f5a5e00d8c4521d52359af7229bb4d81890039d2aa16dd7c"),
+    ("text_encoder/model.fp16.safetensors", 246144864, "77795e2023adcf39bc29a884661950380bd093cf0750a966d473d1718dc9ef4e"),
+    ("feature_extractor/preprocessor_config.json", 342, "2a1da83b5e1032aaeef397552ddb408dca0d8cd1dc58f61bf6abf38d6f33a0a2"),
+    ("unet/config.json", 748, "669f6581087fac5b16c44e42c58b359a35eadf2af5691d7945480bd7ceac8e6d"),
+    ("unet/diffusion_pytorch_model.fp16.safetensors", 1719154104, "24b788b4a777748377cc20364eea4ae113c8c42f4468c16bc8c02fdae5492af9"),
+]
 
 
 def sha256_file(path: Path) -> str:
@@ -70,40 +93,64 @@ def download(url: str, dest: Path, expected_size: int) -> None:
     os.replace(part, dest)
 
 
+def _download_one(dest: Path, size: int, sha256: str, urls: list[str], *, force: bool, check_only: bool) -> bool:
+    spec = {"size": size, "sha256": sha256}
+    if not force and verify(dest, spec):
+        print(f"已存在且校验通过：{dest}")
+        return True
+    if check_only:
+        print(f"校验失败或文件缺失：{dest}", file=sys.stderr)
+        return False
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    errors: list[str] = []
+    for url in urls:
+        try:
+            print(f"下载 {dest.name}（{size / 1024**2:.1f} MB）\n来源：{url}", flush=True)
+            download(url, dest, size)
+            if verify(dest, spec):
+                print(f"完成：{dest}\nSHA256：{sha256}", flush=True)
+                return True
+            errors.append(f"{url} -> SHA256 校验失败")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{url} -> {exc}")
+            print(f"\n该来源失败：{exc}", flush=True)
+    print("所有来源均失败：\n" + "\n".join(errors), file=sys.stderr)
+    return False
+
+
+def _download_sd15_inpaint(target_dir: Path, *, force: bool, check_only: bool) -> int:
+    from urllib.parse import quote
+
+    model_dir = target_dir / "sd15-inpaint"
+    print(f"目标目录：{model_dir}\n总大小约 {sum(s for _, s, _ in SD15_INPAINT_FILES) / 1024**3:.2f} GB")
+    ok_all = True
+    for rel, size, sha in SD15_INPAINT_FILES:
+        dest = model_dir / rel
+        urls = [
+            _SD15_BASE_URLS[0].format(repo=_SD15_REPO, path=quote(rel, safe="")),
+            _SD15_BASE_URLS[1].format(path=rel),
+        ]
+        if not _download_one(dest, size, sha, urls, force=force, check_only=check_only):
+            ok_all = False
+    return 0 if ok_all else 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="下载净影模型权重")
-    parser.add_argument("--name", default="lama", choices=sorted(MODELS))
+    parser.add_argument("--name", default="lama", choices=["lama", "sd15-inpaint"])
     parser.add_argument("--dir", default=os.environ.get("JINGYING_MODEL_DIR", str(PROJECT_ROOT / "models")))
     parser.add_argument("--check", action="store_true", help="只校验不下载")
     parser.add_argument("--force", action="store_true", help="即使已存在也重新下载")
     args = parser.parse_args()
 
-    spec = MODELS[args.name]
     target_dir = Path(args.dir)
+    if args.name == "sd15-inpaint":
+        return _download_sd15_inpaint(target_dir, force=args.force, check_only=args.check)
+
+    spec = MODELS[args.name]
     target_dir.mkdir(parents=True, exist_ok=True)
     dest = target_dir / spec["filename"]
-
-    if not args.force and verify(dest, spec):
-        print(f"已存在且校验通过：{dest}")
-        return 0
-    if args.check:
-        print(f"校验失败或文件缺失：{dest}", file=sys.stderr)
-        return 1
-
-    errors: list[str] = []
-    for url in spec["urls"]:
-        try:
-            print(f"下载 {spec['filename']}（{spec['size'] / 1024**2:.1f} MB）\n来源：{url}")
-            download(url, dest, spec["size"])
-            if verify(dest, spec):
-                print(f"完成：{dest}\nSHA256：{spec['sha256']}")
-                return 0
-            errors.append(f"{url} -> SHA256 校验失败")
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"{url} -> {exc}")
-            print(f"\n该来源失败：{exc}")
-    print("所有来源均失败：\n" + "\n".join(errors), file=sys.stderr)
-    return 1
+    return 0 if _download_one(dest, spec["size"], spec["sha256"], spec["urls"], force=args.force, check_only=args.check) else 1
 
 
 if __name__ == "__main__":

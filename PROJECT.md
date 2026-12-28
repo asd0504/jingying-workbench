@@ -1,32 +1,38 @@
-# PROJECT.md — 净影（去水印与去马赛克工具）工作记忆
+# PROJECT.md — 净影（桌面工作台）工作记忆
 
 ## 基本信息
 
 - 项目路径：`J:\dev\watermark-mosaic-studio`
-- 项目代号：净影，Windows 本地离线桌面软件
-- 当前版本：v0.2.0（M1 图片去水印 + M2 视频去水印固定选区可用）
+- 项目代号：净影，Windows 本地优先桌面工作台
+- 当前版本：v0.3.0（六模块工作台：去水印 / 快速高清 / 格式转换 / 分离音视频 / AI 换装 / 文稿净化）
 - 最后更新：2026-12-28
 
 ## 当前状态
 
-- [x] M0：创建项目目录与 git 仓库；编写 `docs/ARCHITECTURE.md`、`pyproject.toml`、`.gitignore`、`models/README.md`
-- [x] M1-环境：Python 3.12.16 `.venv` 与全部 Python 依赖安装完成（含 CUDA 版 PyTorch，已在 RTX 4050 上验证）
-- [x] 模型：下载 `models/lama.pt`（LaMa big-lama TorchScript，206,134,115 bytes，SHA256 已校验）
+- [x] M0：创建项目目录与 git 仓库；编写架构文档、`pyproject.toml`、`.gitignore`、`models/README.md`
+- [x] M1-环境：Python 3.12.16 `.venv` 与依赖安装完成（CUDA 版 PyTorch 已在 RTX 4050 上验证）
+- [x] 模型：`models/lama.pt`（206,134,115 bytes）、`models/sd15-inpaint/`（13 文件 / 2,134,223,289 bytes）均已下载并通过 SHA256 校验
 - [x] M1：图片去水印（PySide6 GUI + CLI + LaMa ROI 补全 + 预览/对比/导出）
 - [x] M2（基础）：视频去水印（FFmpeg rawvideo 管道 + 固定 ROI + 光流时序平滑 + 音轨保留 + 进度/取消）
+- [x] v0.3 工作台：六模块左侧导航统一壳；快速高清（仅 Lanczos，不做 AI 超分）、格式转换、分离音视频、AI 换装（仅限 AI 图，本地 SD1.5 Inpainting）、文稿净化（格式修正 + 去 AI 格式和水印合并输出）；新增 CLI `convert/hd/split/doc`
+- [x] 在线+离线双模式方案文档：`docs/ONLINE_OFFLINE_PLAN.md`（仅方案，Provider/API Key/双模式 UI 尚未实现；httpx/keyring 已装预留）
+- [ ] 在线模式：Provider 接入、API Key 安全存储管理、在线/离线切换 UI
 - [ ] M2（增强）：移动水印关键帧跟踪、ProPainter 精细引擎、批量图片队列、工程文件 `.wmproj.json`
-- [ ] M3：去马赛克（Real-ESRGAN / CodeFormer / GFPGAN，图片+视频）
-- [ ] M4：OCR 自动选区、隐私打码（是否保留待确认）、模型管理页、PyInstaller + NSIS 安装包
-- 用户已明确：**图片和视频都做**（目前两项核心去水印均已实现并可运行）
-- 未确认项：是否保留“加马赛克/隐私打码”；模型分发方式（当前为按需下载脚本）；平台默认为 Windows
+- [ ] M3：去马赛克（Real-ESRGAN / CodeFormer / GFPGAN，图片+视频）；AI 超分模式（暂不做）
+- [ ] M4：OCR 自动选区、隐私打码、模型管理页、PyInstaller + NSIS 安装包
+- 用户已明确：**图片和视频都做**；720p→1080p 用 Lanczos 保留为「快速高清」模式，暂不做超分；文稿格式修正与去 AI 格式/水印合成一个模块输出
+- 未确认项：在线 Provider/API Key、在线首版范围、默认模式、换装是否支持服装参考图；是否保留“加马赛克/隐私打码”；模型分发方式（当前为下载脚本）；平台默认为 Windows
 
 ## 已确认的技术决策
 
-- 技术栈：Python 3.12（uv + `.venv`）+ PySide6（Qt6）+ OpenCV(headless)/NumPy/Pillow/SciPy + PyTorch CUDA 12.8 + FFmpeg 7.1。
-- 不直接用纯 Tauri + Rust：AI 模型生态在 Python；UI / 引擎 / 运行时分层，未来可替换表现层。
-- 非破坏式编辑：原文件只读，导出默认另存新文件；GUI 导出对话框默认 `原名_clean.png` / `原名_clean.mp4`。
-- 6GB 显存策略：只用 ROI 局部推理（外扩上下文 96px），长边 > 960 自动缩放，OOM 自动降到 480 重试；模型单例驻留。当前 LaMa 使用 FP32（TorchScript FFT 路径稳定），未启用 FP16。
-- 视频：快速模式 = LaMa ROI + Farneback 光流时序融合（0.35 权重、场景剧变自动跳过）；ProPainter 精细模式待 M2 增强。
+- 技术栈：Python 3.12（uv + `.venv`）+ PySide6（Qt6）+ OpenCV(headless)/NumPy/Pillow/SciPy + PyTorch CUDA 12.8 + FFmpeg 7.1 + python-docx/lxml + diffusers/transformers/accelerate/safetensors。
+- 不直接用纯 Tauri + Rust：AI 模型生态在 Python；UI / 引擎 / 运行时分层。
+- 非破坏式编辑：原文件只读，导出默认另存新文件；同名输出自动追加 `_1`、`_2`，不覆盖。
+- 6GB 显存策略：LaMa 只用 ROI 局部推理（外扩 96px），长边 > 960 自动缩放，OOM 降到 480 重试，模型单例驻留，FP32。SD1.5 Inpainting 使用 CUDA FP16 + VAE slicing/tiling，**CUDA 上关闭 attention slicing**（否则慢几十倍），OOM 时降到 640/512 重试；768px/24 步实测约 10–20 秒。
+- 快速高清 = FFmpeg/Pillow Lanczos 重采样（图片可选 UnsharpMask，视频 libx264 CRF18 + 可选 unsharp），不是 AI 超分。
+- 转换/分离优先 FFmpeg 流复制（无损），不兼容自动回退重编码；输出用同目录 `.part` 临时文件原子替换。
+- 文稿净化：输入 `.docx/.txt/.md`，输出 `.docx/.txt`；DOCX 重建为标准中文排版（A4、宋体小四黑字、1.5 倍行距、首行缩进 2 字符、黑体标题 18/15/14pt），丢弃原图片/页眉页脚/水印/文本框结构；支持保留 DOCX 标题级别与表格文字；不覆盖原文件。
+- AI 换装门禁：必须勾选「这是 AI 生成图」；`detect_ai_image()` 检查 PNG/EXIF 元数据（Stable Diffusion/ComfyUI/Midjourney/即梦/豆包等）作为线索但不强制；蒙版外像素用原图贴回。
 - 模型权重不进 git；`scripts/download_models.py` 下载并校验 SHA256。
 
 ## 本机环境（实测）
@@ -41,29 +47,44 @@
 
 ## 依赖安装记录（2026-12-28 已完成）
 
-- 核心：PySide6 6.12.1、numpy 2.5.5、opencv-python-headless 5.1.0.95、Pillow 13.0.0、scipy 1.18.1、einops 0.8.2、platformdirs 4.16.0、psutil 7.2.2
-- AI：`torch==2.11.0+cu128`、`torchvision==0.26.0+cu128`；验证 `torch.cuda.is_available() == True`，RTX 4050 6.0 GB
+- 核心：PySide6 6.12.1、numpy 2.5.5、opencv-python-headless 5.1.0.95、Pillow 13.0.0、scipy 1.18.1、einops 0.8.2、platformdirs 4.16.0、psutil 7.2.2；新增 python-docx 1.2.0、lxml 6.2.1
+- AI：`torch==2.11.0+cu128`、`torchvision==0.26.0+cu128`；新增 diffusers 0.43.0、transformers 5.27.1、accelerate 1.16.0、safetensors 0.8.0（hf-hub 2.8.0 等 39 包）；未替换 torch/numpy/PySide6
+- 在线预留（尚未使用）：httpx 0.29.0、keyring 25.7.0、pywin32-ctypes 0.2.3
 - 测试：pytest 9.2.0、pytest-qt 4.5.0
 - 重要坑：
   - uv 0.13 的 `--index-url` 已废弃，且系统 `UV_DEFAULT_INDEX` 指向阿里云会静默装成 CPU 版；必须用 `--default-index https://download.pytorch.org/whl/cu128 --extra-index-url https://mirrors.aliyun.com/pypi/simple/ --index-strategy unsafe-best-match` 并写死 `+cu128` 版本（见 `requirements-ai.txt`）。
   - GitHub release 下载 LaMa 仅 ~110 KB/s；改用 HF 镜像 `hf-mirror.com/JosephCatrambone/big-lama-torchscript/resolve/main/lama.pt` 约 11 MB/s，18 秒完成，SHA256 与 LFS oid 一致。
   - **模型输入不做 ImageNet 归一化**：该 TorchScript 模型只接受 `/255` 的 `[0,1]` RGB，误做 ImageNet 归一化会导致输出花屏。`mask` 为 0/1（1=待修复），宽高补齐到 8 的倍数，输出范围 `[0,1]`。
+  - SD1.5 模型下载：hf-mirror.com API 返回 401/429、huggingface.co HEAD 失败；改用 ModelScope 文件接口 `https://www.modelscope.cn/api/v1/models/AI-ModelScope/stable-diffusion-inpainting/repo?Revision=master&FilePath=...`（支持 Range 206），约 8 MB/s；13 个文件全部 SHA256 校验通过；目录开启系统文件压缩所以目录大小显示偏小属正常。
+  - SD1.5 在 6GB CUDA 上不要用 `enable_attention_slicing("max")`：首次 512px/8 步 105 秒；关闭后（搭配 VAE slicing/tiling、TF32）首次含加载 27 秒、已加载 8 步/512px 约 2.5 秒、24 步/768px 约 10–20 秒；显存峰值约 2.2GB。torch 2.11 会提示 `torch_dtype` 弃用但仍可用。
 
 ## 项目结构与使用
 
 - 入口：双击 `启动净影.bat`，或 `.venv\Scripts\python.exe -m app.main`
-- CLI：`python -m app.cli image/video/info`（矩形 `x,y,w,h`，可重复 `--rect`）
+- CLI：`python -m app.cli image/video/info/convert/hd/split/doc`
+  - `convert 输入 输出 [--no-fast] [--quality 92]`
+  - `hd 输入 [输出] [--short-side 1080 | --scale 1.5] [--crf 18] [--no-sharpen]`
+  - `split 输入 [--out-dir] [--audio-format copy|mp3|m4a|wav|flac|opus|ogg] [--audio-track 0] [--no-video] [--no-audio]`
+  - `doc 输入 [输出] [--no-fix] [--no-ai]`（输出扩展名决定 docx/txt）
 - 代码：
   - `app/runtime/device.py`：设备探测
   - `app/runtime/ffmpeg.py`：ffmpeg/ffprobe 定位、`probe_video`、`extract_frame`、rawvideo 读写管道
   - `app/engines/lama.py`：`LamaEngine`（ROI 合并、缩放/OOM 重试、羽化混合）、`make_rect_mask`、单例 `get_lama_engine`
   - `app/engines/image_ops.py`：EXIF 方向、透明通道、导出
   - `app/engines/video_pipeline.py`：`inpaint_video_frame`（固定矩形 ROI + 光流平滑）、`process_video`（临时文件、取消、音频保留、原子替换）
+  - `app/engines/common.py`：`probe_av`、`run_ffmpeg`（`-progress pipe:1`、取消）、`unique_path`、`atomic_output`、`CancelledError`
+  - `app/engines/convert.py`：图片 Pillow 转换 + 音视频 FFmpeg 流复制/重编码
+  - `app/engines/quick_hd.py`：Lanczos 快速高清（`compute_target` 优先 `scale`，`quick_hd` 默认短边 1080 仅当未指定倍率）
+  - `app/engines/av_split.py`：无损分离无声 MP4 / 音频，copy 失败回退转码
+  - `app/engines/doc_clean.py`：文稿提取、清洗、重建标准 DOCX/TXT（AI 声明/标签/Markdown/Emoji/页眉页脚水印/中文标点空格）
+  - `app/engines/outfit.py`：SD1.5 Inpainting 换装、AI 元数据检测、中文服装词翻译、模型文件校验
+  - `app/ui/worker.py`：通用 `Worker(QThread)`（progress/succeeded/failed）
+  - `app/ui/pages/`：`shared.py`（BaseTaskPage/MainCard/SideCard）、`hd_page.py`、`convert_page.py`、`av_page.py`、`doc_page.py`、`outfit_page.py`
   - `app/ui/canvas.py`：矩形/画笔/橡皮擦、撤销、覆盖层、视频多矩形
-  - `app/ui/main_window.py`：模式切换、时间轴、后台 QThread 任务、预览/对比/导出、进度/取消
-  - `app/ui/theme.py`：清爽蓝白主题 QSS
+  - `app/ui/main_window.py`：左侧导航 6 模块 + QStackedWidget；保留原去水印测试属性；`closeEvent` 关闭所有页任务
+  - `app/ui/theme.py`：清爽蓝白主题 QSS（含导航/页标题/输入/Tab 样式）
   - `app/cli.py`：命令行
-- 测试：`tests/`（8 个用例，2026-12-28 实测 `8 passed in 24.26s`）
+- 测试：`tests/`（旧 8 例 + 新 `test_workbench.py` 10 例 + `test_workbench_gui.py` 4 例；2026-12-28 全量 `22 passed, 5 warnings in 53.49s`）
 
 ## 实测记录（2026-12-28）
 
@@ -71,9 +92,15 @@
 - 视频 480×270 / 24fps / 48 帧 / AAC 音轨：整段 7.0s（含模型加载），输出 48 帧、音轨保留，水印区域清除正常。
 - GUI：原生 Windows 平台启动/加载/框选/预览/导出全流程通过；`outputs/samples/` 留有样例素材与对比图（已被 gitignore）。
 - 注意：`QT_QPA_PLATFORM=offscreen` 在本机 PySide6 下字体列表为空（中文显示方块），仅用于无界面逻辑测试；实际程序用默认 windows 平台显示正常。
+- 工作台引擎测试：`test_workbench.py` 9 项快速测试 11.93s 通过 + SD1.5 实际生成 4 步/512px 通过（蒙版外均值变化 <2，蒙版内有变化）；全量 10 项耗时约 52s。
+- 工作台 GUI 测试（offscreen）：`test_workbench_gui.py` 4 项 10.08s 通过：6 页导航；格式转换 JPG；快速高清自定义 2.0×（960×540，修复了默认短边覆盖倍率的 bug）；分离音视频；文稿净化 md→预览/导出 txt；AI 换装门禁（未勾选确认禁止生成）。
+- CLI 实测：`convert`（jpg→webp）、`hd --short-side 720`、`hd --scale 2.0`（480×270→960×540）、`split`、`doc`（md→txt/docx）全部成功。
+- 文稿净化实测：`ONLINE_OFFLINE_PLAN.md` 净化输出 txt 13,076 bytes、docx 43,528 bytes；Markdown/AI 标记 152 处、排版/标点修正 26 处；DOCX 标题级别保留，重建文档无原页眉/页脚/图片。
+- SD1.5 换装实测：RTX 4050 6GB，512px/8 步首次 26.9s（含加载，峰值 2221MB），已加载 512px/8 步 2.5s，768px/24 步 ~10–20s；合成图输出正常保存。
 
 ## 变更记录
 
 - 2026-12-28：创建项目目录结构、git 仓库；编写架构文档 v0.1、pyproject、依赖清单、模型说明。状态：M0 完成。
 - 2026-12-28：完成 `.venv` 与全部 Python 依赖安装，验证 PyTorch CUDA 12.8 在 RTX 4050 上可用；记录 CUDA 版安装命令，修正 requirements-ai.txt。
 - 2026-12-28：下载并校验 LaMa 模型；实现图片/视频去水印引擎、CLI、PySide6 GUI（矩形/画笔/橡皮擦、时间轴、预览对比、导出、进度/取消）、模型下载脚本与 8 个自动化测试；README/PROJECT 更新至 v0.2.0。状态：M1 完成、M2 固定选区基础版完成。
+- 2026-12-28：v0.3.0 工作台落地：新增 `convert/quick_hd/av_split/doc_clean/outfit` 引擎、`common.py`、5 个功能页 + `Worker`、左侧 6 模块导航、CLI 4 个子命令；安装 python-docx/lxml/diffusers/transformers/accelerate/safetensors；下载并校验 SD1.5 Inpainting 13 文件；编写 `docs/WORKBENCH_PLAN.md`、`docs/ONLINE_OFFLINE_PLAN.md`；新增 14 个自动化测试（引擎 10 + GUI 4），修复自定义倍率被默认短边覆盖、CUDA attention slicing 过慢、crf 忽略、文件不存在报错不统一、中文括号与半角标点空格、章节序号空格等问题；README/models/ARCHITECTURE 同步。状态：六模块可用，在线模式待接 Provider。

@@ -18,6 +18,20 @@ from app.engines.video_pipeline import VideoOptions, process_video
 from app.runtime.ffmpeg import probe_video
 
 
+def _progress_printer(prefix: str = "进度"):
+    last = {"pct": -1}
+
+    def cb(pct: int, msg: str = "") -> None:
+        if msg:
+            if pct <= 0 or pct >= last["pct"] + 5:
+                print(msg, flush=True)
+        if pct >= last["pct"] + 10 or pct >= 100:
+            last["pct"] = pct
+            print(f"{prefix} {pct}%", flush=True)
+
+    return cb
+
+
 def _parse_rect(value: str) -> tuple[float, float, float, float]:
     parts = [p.strip() for p in value.replace("，", ",").split(",")]
     if len(parts) != 4:
@@ -104,8 +118,85 @@ def cmd_video(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_convert(args: argparse.Namespace) -> int:
+    from app.engines.convert import convert_file
+
+    out = args.output or str(unique_output_path(Path(args.input).with_name(Path(args.input).stem + "_converted" + (args.format or ".mp4"))))
+    saved = convert_file(
+        args.input,
+        out,
+        fast_copy=not args.no_fast,
+        quality=args.quality,
+        progress_cb=_progress_printer("转换进度"),
+    )
+    print(f"完成：{saved}")
+    return 0
+
+
+def cmd_hd(args: argparse.Namespace) -> int:
+    from app.engines.quick_hd import quick_hd
+
+    src = Path(args.input)
+    ext = ".mp4" if src.suffix.lower() not in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff", ".avif") else src.suffix
+    out = args.output or str(unique_output_path(src.with_name(src.stem + "_fast_hd" + ext)))
+    kwargs = {"sharpen": not args.no_sharpen, "crf": args.crf}
+    if args.scale is not None:
+        kwargs["scale"] = args.scale
+    else:
+        kwargs["short_side"] = args.short_side
+    saved = quick_hd(args.input, out, progress_cb=_progress_printer("高清进度"), **kwargs)
+    print(f"完成：{saved}")
+    return 0
+
+
+def cmd_split(args: argparse.Namespace) -> int:
+    from app.engines.av_split import split_av
+
+    if args.no_video and args.no_audio:
+        print("不能同时跳过视频和音频", file=sys.stderr)
+        return 2
+    result = split_av(
+        args.input,
+        export_video=not args.no_video,
+        export_audio=not args.no_audio,
+        audio_format=args.audio_format,
+        audio_track=args.audio_track,
+        output_dir=args.out_dir,
+        progress_cb=_progress_printer("分离进度"),
+    )
+    for key, path in result.items():
+        print(f"{'视频' if key == 'video' else '音频'}：{path}")
+    return 0
+
+
+def cmd_doc(args: argparse.Namespace) -> int:
+    from app.engines.doc_clean import clean_document_file
+
+    if args.no_fix and args.no_ai:
+        print("请至少启用格式修正或去 AI 格式（不能同时 --no-fix --no-ai）", file=sys.stderr)
+        return 2
+    src = Path(args.input)
+    out = args.output
+    if not out:
+        suffix = ".docx" if src.suffix.lower() == ".docx" else ".txt"
+        out = str(unique_output_path(src.with_name(src.stem + "_净化" + suffix)))
+    result = clean_document_file(
+        src,
+        out,
+        fix_format=not args.no_fix,
+        remove_ai=not args.no_ai,
+    )
+    print(f"完成：{result.output_path}")
+    summary = result.clean.summary_lines()
+    if summary:
+        print("已处理：" + "；".join(summary))
+    for note in result.clean.notes:
+        print(f"提示：{note}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="jingying", description="净影 · 去水印命令行工具")
+    p = argparse.ArgumentParser(prog="jingying", description="净影 · 桌面工作台命令行工具")
     sub = p.add_subparsers(dest="command", required=True)
 
     pi = sub.add_parser("image", help="图片去水印")
@@ -135,6 +226,39 @@ def build_parser() -> argparse.ArgumentParser:
     pinfo = sub.add_parser("info", help="查看视频信息")
     pinfo.add_argument("input")
     pinfo.set_defaults(func=cmd_info)
+
+    pc = sub.add_parser("convert", help="格式转换（图片 / 音频 / 视频）")
+    pc.add_argument("input")
+    pc.add_argument("output", nargs="?")
+    pc.add_argument("--format", help="未指定 output 时的目标扩展名，如 .mp4 / .png / .mp3")
+    pc.add_argument("--no-fast", action="store_true", help="音视频强制重新编码，不做流复制")
+    pc.add_argument("--quality", type=int, default=92, help="图片转换质量（默认 92）")
+    pc.set_defaults(func=cmd_convert)
+
+    ph = sub.add_parser("hd", help="快速高清（Lanczos 重采样放大，非 AI 超分）")
+    ph.add_argument("input")
+    ph.add_argument("output", nargs="?")
+    ph.add_argument("--short-side", type=int, default=1080, help="目标短边（默认 1080，即 720p→1080p）")
+    ph.add_argument("--scale", type=float, default=None, help="按倍率放大（优先于 --short-side）")
+    ph.add_argument("--crf", type=int, default=18)
+    ph.add_argument("--no-sharpen", action="store_true")
+    ph.set_defaults(func=cmd_hd)
+
+    ps = sub.add_parser("split", help="分离音视频")
+    ps.add_argument("input")
+    ps.add_argument("--out-dir", default=None)
+    ps.add_argument("--audio-format", default="copy", choices=["copy", "mp3", "m4a", "wav", "flac", "opus", "ogg"])
+    ps.add_argument("--audio-track", type=int, default=0, help="音轨序号，从 0 开始")
+    ps.add_argument("--no-video", action="store_true")
+    ps.add_argument("--no-audio", action="store_true")
+    ps.set_defaults(func=cmd_split)
+
+    pd = sub.add_parser("doc", help="文稿净化（格式修正 + 去 AI 格式和水印）")
+    pd.add_argument("input")
+    pd.add_argument("output", nargs="?")
+    pd.add_argument("--no-fix", action="store_true", help="关闭格式修正")
+    pd.add_argument("--no-ai", action="store_true", help="关闭去 AI 格式与水印")
+    pd.set_defaults(func=cmd_doc)
     return p
 
 

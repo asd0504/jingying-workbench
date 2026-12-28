@@ -4,11 +4,35 @@
 
 ## 已下载（2026-12-28）
 
+### 1. LaMa（去水印）
+
 | 文件 | 大小 | SHA256 | 来源 | 许可 |
 | --- | --- | --- | --- | --- |
 | `lama.pt` | 206,134,115 bytes（≈196.6 MiB） | `79ed9fa18680ca19a269eb88fc4f708fb6580197b2220a51d3e000eb0ffdf33b` | `JosephCatrambone/big-lama-torchscript`（LaMa big-lama 的 TorchScript 移植）；HF 镜像下载 `https://hf-mirror.com/JosephCatrambone/big-lama-torchscript/resolve/main/lama.pt` | Apache-2.0（模型卡标注；原论文/仓库 `advimman/lama`） |
 
-重新下载 / 校验：
+### 2. SD1.5 Inpainting（离线 AI 换装）
+
+目录 `models/sd15-inpaint/`，共 13 个文件、2,134,223,289 bytes（≈2035 MiB）。来源：ModelScope `AI-ModelScope/stable-diffusion-inpainting`（主源，`Revision=master`），HF 镜像为备源；`scripts/download_models.py --name sd15-inpaint` 下载并逐个校验 SHA256。
+
+| 文件 | 字节数 | 校验状态 |
+| --- | --- | --- |
+| `model_index.json` | 548 | 已通过 |
+| `scheduler/scheduler_config.json` | 313 | 已通过 |
+| `text_encoder/config.json` + `model.fp16.safetensors` | 617 + 246,144,864 | 已通过 |
+| `tokenizer/vocab.json` + `merges.txt` + `tokenizer_config.json` + `special_tokens_map.json` | 1,059,962 + 524,619 + 806 + 472 | 已通过 |
+| `vae/config.json` + `diffusion_pytorch_model.fp16.safetensors` | 552 + 167,335,342 | 已通过 |
+| `feature_extractor/preprocessor_config.json` | 342 | 已通过 |
+| `unet/config.json` + `diffusion_pytorch_model.fp16.safetensors` | 748 + 1,719,154,104 | 已通过（UNet SHA256 `24b788b4a777748377cc20364eea4ae113c8c42f4468c16bc8c02fdae5492af9`） |
+
+推理约定：diffusers `StableDiffusionInpaintPipeline`，CUDA FP16（CPU 回退 FP32），本地 `local_files_only=True`，不加载 safety_checker；RTX 4050 Laptop 6GB 实测 512px/8 步可跑（显存峰值约 2.2GB），768px/24 步约 10–20 秒（不含首次加载约 20 秒）。CUDA 上**不能**开启 attention slicing（`"max"` 会把速度拖慢几十倍），仅在 CPU 回退时启用。也可用 `JINGYING_SD15_DIR` 覆盖模型目录。
+
+```powershell
+.venv\Scripts\python.exe scripts\download_models.py --name lama
+.venv\Scripts\python.exe scripts\download_models.py --name sd15-inpaint
+.venv\Scripts\python.exe scripts\download_models.py --name sd15-inpaint --check
+```
+
+重新下载 / 校验（LaMa）：
 
 ```powershell
 .venv\Scripts\python.exe scripts\download_models.py
