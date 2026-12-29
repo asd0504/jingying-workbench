@@ -743,7 +743,7 @@ tests/test_v060.py             v0.6.0 新增 5 例测试
 - 下载门禁：`model_manager.download_model()` 在磁盘检查后调用快审，未通过直接抛错阻止下载；并要求 `license_acknowledged(key)`（QSettings `security/acceptedLicense/<key>` 存许可证 hash）。统一模型弹窗增加许可证复选框与安全审查结果；设置页每模型新增「安全审查」按钮与「安全审查全部模型（深度）」按钮，下载前弹出安全确认对话框。
 
 ### 17.2 内容审查（`app/engines/content_safety.py`）
-- 提示词规则审查：NFKC 归一化、去零宽/分隔符后匹配四类词表（色情露骨、未成年人性内容、血腥暴力、违法/自伤），覆盖离线/在线文生图、本地/在线文生视频、AI 换装入口，命中抛 `ContentBlockedError`（`ValueError` 子类），在发送网络请求/加载模型前拦截。
+- 提示词规则审查：NFKC 归一化、去零宽/分隔符后匹配词表（v0.8.2 起已清除「色情露骨」类拦截，保留未成年人性内容、血腥暴力、违法/自伤三类），覆盖离线/在线文生图、本地/在线文生视频、AI 换装入口，命中抛 `ContentBlockedError`（`ValueError` 子类），在发送网络请求/加载模型前拦截。
 - 模型本体审查：`sd15-base` 文件清单新增 `safety_checker/config.json`（4723 B）、`safety_checker/model.fp16.safetensors`（608,018,440 B，SHA256 `08902f19...`），共 15 文件约 2.7 GB。`generate_local_images()` 通过 `StableDiffusionSafetyChecker.from_pretrained(safety_checker, variant="fp16")` 与 `CLIPImageProcessor` 注入 `StableDiffusionPipeline(..., requires_safety_checker=True)`；每张结果检查 `nsfw_content_detected`，任一为 True 则抛 `ContentBlockedError` 且不保存。
 - 独立复核：`ImageSafetyReviewer`（懒加载）可对图片/视频采样帧调用 `safety_checker(clip_input=..., images=...)`；在线文生图保存前、离线视频采样帧编码前、AI 换装成图返回前，若 `sd15-base` 审查文件就绪则复核并拦截，否则退回提示词规则并在结果 `content_review` 字段标注模式。
 - 测试：`tests/test_v081.py` 12 例；全量 `76 passed, 8 skipped`。真实安全审查权重未下载，未实测真实模型推理。

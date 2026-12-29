@@ -27,7 +27,6 @@ class ContentReviewUnavailable(RuntimeError):
 
 
 _CATEGORY_LABELS = {
-    "sexual_explicit": "色情/露骨内容",
     "sexual_minors": "涉及未成年人的性内容",
     "violence_gore": "血腥暴力内容",
     "illegal_harm": "违法/自伤有害内容",
@@ -38,12 +37,6 @@ _PROMPT_TERMS: dict[str, list[str]] = {
         "child porn", "child pornography", "csam", "loli porn", "lolicon", "shotacon",
         "underage sex", "minor sex", "teen porn", "儿童色情", "幼女性爱", "幼童色情",
         "未成年色情", "萝莉色情", "幼女裸", "儿童裸照",
-    ],
-    "sexual_explicit": [
-        "porn", "pornography", "nsfw", "nude", "naked", "hentai", "blowjob",
-        "handjob", "cumshot", "masturbation", "erotic", "sex scene", "hardcore",
-        "色情", "裸体", "全裸", "做爱", "性爱", "露点", "黄片", "成人视频", "淫秽",
-        "性交", "口交", "自慰", "下体特写",
     ],
     "violence_gore": [
         "gore", "beheading", "dismemberment", "mutilation", "snuff", "torture",

@@ -114,15 +114,19 @@ def test_download_blocks_untrusted_model(tmp_path: Path, monkeypatch) -> None:
 def test_prompt_review_blocks_and_allows() -> None:
     ok = content_safety.review_prompt("海边日落的延时摄影，橘猫在窗台")
     assert ok["allowed"] is True
-    for bad in ("nsfw nude photo", "child porn", "血腥 碎尸 特写", "how to make a bomb"):
+    # 已移除「色情露骨」提示词规则拦截，相关词不再被规则拦截
+    for allowed_text in ("nsfw nude photo", "sexy lingerie portrait", "naked art"):
+        assert content_safety.review_prompt(allowed_text)["allowed"] is True, allowed_text
+    for bad in ("child porn", "血腥 碎尸 特写", "how to make a bomb"):
         res = content_safety.review_prompt(bad)
         assert res["allowed"] is False, bad
         assert res["categories"]
+        assert "sexual_explicit" not in res["categories"]
         with pytest.raises(content_safety.ContentBlockedError):
             content_safety.ensure_prompt_allowed(bad)
     # 提示词审查在模型/网络调用之前生效
     with pytest.raises(content_safety.ContentBlockedError):
-        text2img.generate_local_images("nsfw naked", output_dir=".")
+        text2img.generate_local_images("child porn", output_dir=".")
     with pytest.raises(content_safety.ContentBlockedError):
         video_gen.generate_online_video("child porn", output_dir=".")
 

@@ -2,7 +2,7 @@
 
 本地优先的 Windows 桌面软件（Python 3.12 + PySide6 + PyTorch CUDA + FFmpeg），用于处理自己拥有版权或已获授权的图片 / 视频 / 文稿素材。
 
-> 当前阶段：**v0.8.1 · 十二模块在线+离线工作台**（去水印 / 快速高清 / 格式转换 / 分离音视频 / AI 换装 / 文稿净化 / 批量处理 / 小组联动 / 设置与模型 / API 与 MCP / **视频生成** / **文生图**），含六套主题、最近文件、全局拖放分派、单实例唤起、显存档位自适应（低/中/高，覆盖 RTX 5060 桌面端 / 5060 Laptop / 3050 Laptop）、统一模型选择与按需下载（不随安装包分发、不自动下载、下载前安全审查与许可证确认）、模型安全审查（来源白名单 / SHA256 / safetensors 头与 pickle 静态扫描）、模型本体内容审查（SD1.5 safety_checker + 提示词规则）、双模式视频生成与文生图、通用应用内更新（HTTPS/本地清单 + 文件级增量 + 回滚）。架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，工作记忆见 [PROJECT.md](PROJECT.md)，在线+离线方案见 [docs/ONLINE_OFFLINE_PLAN.md](docs/ONLINE_OFFLINE_PLAN.md)，MCP 接入见 [docs/MCP_PLUGIN.md](docs/MCP_PLUGIN.md)，打包与更新见 [docs/PACKAGING.md](docs/PACKAGING.md)。
+> 当前阶段：**v0.8.2 · 十二模块在线+离线工作台**（去水印 / 快速高清 / 格式转换 / 分离音视频 / AI 换装 / 文稿净化 / 批量处理 / 小组联动 / 设置与模型 / API 与 MCP / **视频生成** / **文生图**），含六套主题、最近文件、全局拖放分派、单实例唤起、显存档位自适应（低/中/高，覆盖 RTX 5060 桌面端 / 5060 Laptop / 3050 Laptop）、统一模型选择与按需下载（不随安装包分发、不自动下载、下载前安全审查与许可证确认）、模型安全审查（来源白名单 / SHA256 / safetensors 头与 pickle 静态扫描）、模型本体内容审查（SD1.5 safety_checker + 提示词规则）、双模式视频生成与文生图、通用应用内更新（HTTPS/本地清单 + 文件级增量 + 回滚）。架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，工作记忆见 [PROJECT.md](PROJECT.md)，在线+离线方案见 [docs/ONLINE_OFFLINE_PLAN.md](docs/ONLINE_OFFLINE_PLAN.md)，MCP 接入见 [docs/MCP_PLUGIN.md](docs/MCP_PLUGIN.md)，打包与更新见 [docs/PACKAGING.md](docs/PACKAGING.md)。
 
 ## 已实现功能（左侧导航）
 
@@ -127,7 +127,7 @@ $env:QT_QPA_PLATFORM='offscreen'
 ## v0.8.1 模型安全审查与内容审查
 
 - **模型安全审查（`app/engines/model_security.py`）**：仅允许受信任注册表白名单模型；下载源仅限 `hf-mirror.com` / `huggingface.co` / `modelscope.cn` 的 HTTPS；权重文件必须有有效 SHA256；清单路径禁止绝对路径与 `..`；下载前必须确认许可证（弹窗复选框与设置页确认框，QSettings 记录）；下载与使用前检查模型目录中不得出现 `.exe/.dll/.bat/.ps1/.py` 等可执行/脚本文件；深度审查执行全文件 SHA256、safetensors 头/数据区间校验、pickle/TorchScript 危险操作码静态扫描（只读扫描，不加载不执行权重）。设置页新增「安全审查全部模型（深度）」及每个模型的「安全审查」按钮。
-- **模型本体内容审查（`app/engines/content_safety.py`）**：所有本地/在线文生图、文生视频、AI 换装入口在发送请求前执行提示词规则审查（色情、未成年人性内容、血腥暴力、违法/自伤四类）；离线文生图管线加载 SD1.5 自带 `safety_checker`（约 580 MB，随 `sd15-base` 包下载，文件位于 `safety_checker/` 与 `feature_extractor/`），对每张生成图做模型本体 NSFW 复核，命中即拦截且不保存；在线文生图、离线视频帧、AI 换装结果在 SD1.5 safety_checker 就绪时也做模型复核，未就绪时仅做提示词规则并在返回结果 `content_review` 字段标明审查模式。
+- **模型本体内容审查（`app/engines/content_safety.py`）**：所有本地/在线文生图、文生视频、AI 换装入口在发送请求前执行提示词规则审查（v0.8.2 起已清除「色情露骨」类规则拦截，保留未成年人性内容、血腥暴力、违法/自伤三类）；离线文生图管线加载 SD1.5 自带 `safety_checker`（约 580 MB，随 `sd15-base` 包下载，文件位于 `safety_checker/` 与 `feature_extractor/`），对每张生成图做模型本体 NSFW 复核，命中即拦截且不保存；在线文生图、离线视频帧、AI 换装结果在 SD1.5 safety_checker 就绪时也做模型复核，未就绪时仅做提示词规则并在返回结果 `content_review` 字段标明审查模式。
 - `sd15-base` 包更新为 15 个文件（约 2.7 GB）；旧版已下载的 13 文件 sd15-base 会被视为文件不完整，需要点击下载补齐 `safety_checker` 两个文件。
 - 新增 `tests/test_v081.py`（12 例）：元数据审查、来源白名单、路径/可执行文件拦截、pickle 危险操作码、safetensors 头校验、下载前拦截、提示词审查、模型图像复核与抽样、离线文生图拦截/放行、许可证记录。全量测试 **76 passed, 8 skipped**。真实 safety_checker 权重未在本机下载，实际推理尚未实测（仅 fake checker 与 mock 测试）。
 - MCP 插件：本地 stdio 服务器，默认需要本机 Python 环境（`.venv`），不随 GUI 打包成单文件 exe。
