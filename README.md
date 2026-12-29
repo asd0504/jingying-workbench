@@ -2,7 +2,7 @@
 
 本地优先的 Windows 桌面软件（Python 3.12 + PySide6 + PyTorch CUDA + FFmpeg），用于处理自己拥有版权或已获授权的图片 / 视频 / 文稿素材。
 
-> 当前阶段：**v0.6.0 · 十模块离线工作台**（去水印 / 快速高清 / 格式转换 / 分离音视频 / AI 换装 / 文稿净化 / 批量处理 / 小组联动 / 设置与模型 / API 与 MCP），含六套主题、最近文件、全局拖放分派、单实例唤起与 `.jingying.json` 工程预设。架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，工作记忆见 [PROJECT.md](PROJECT.md)，在线+离线方案见 [docs/ONLINE_OFFLINE_PLAN.md](docs/ONLINE_OFFLINE_PLAN.md)，MCP 接入见 [docs/MCP_PLUGIN.md](docs/MCP_PLUGIN.md)，打包见 [docs/PACKAGING.md](docs/PACKAGING.md)。
+> 当前阶段：**v0.7.0 · 十模块离线工作台**（去水印 / 快速高清 / 格式转换 / 分离音视频 / AI 换装 / 文稿净化 / 批量处理 / 小组联动 / 设置与模型 / API 与 MCP），含六套主题、最近文件、全局拖放分派、单实例唤起、显存档位自适应（低/中/高，覆盖 RTX 5060 桌面端 / 5060 Laptop / 3050 Laptop）、模型按需下载（不随安装包分发、不自动下载）、通用应用内更新（HTTPS/本地清单 + 文件级增量 + 回滚）。架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，工作记忆见 [PROJECT.md](PROJECT.md)，在线+离线方案见 [docs/ONLINE_OFFLINE_PLAN.md](docs/ONLINE_OFFLINE_PLAN.md)，MCP 接入见 [docs/MCP_PLUGIN.md](docs/MCP_PLUGIN.md)，打包与更新见 [docs/PACKAGING.md](docs/PACKAGING.md)。
 
 ## 已实现功能（左侧导航）
 
@@ -12,11 +12,11 @@
 | **快速高清** | 图片/视频按短边（1080/1440/2160）或 1.1–4.0× 倍率 **Lanczos 重采样**放大，可选轻度锐化；不包含 AI 超分 | `app/engines/quick_hd.py` |
 | **格式转换** | 图片 PNG/JPG/WebP/AVIF/TIFF/BMP；音频 MP3/M4A/WAV/FLAC/OGG/Opus/WMA；视频 **MP4/MOV/MKV/M4V/WebM/AVI/FLV/WMV/MPG/TS/GIF** 与提取音频；**文稿 DOCX/TXT/MD/HTML/RTF 互转**（旧版 `.doc` 除外）；音视频可快速无损换容器，不兼容自动重编码 | `app/engines/convert.py`、`doc_convert.py` |
 | **分离音视频** | 导出无声 MP4（优先 `-c:v copy`），导出音频（保持原编码或转 MP3/M4A/WAV/FLAC/Opus），多音轨选择；不覆盖已有文件 | `app/engines/av_split.py` |
-| **AI 换装** | **仅限 AI 生成图**（须勾选确认；自动检测 SD/ComfyUI/Midjourney/即梦等元数据线索）；画笔/矩形蒙版 + 服装描述，本地 SD1.5 Inpainting 重绘衣物，蒙版外保持原图 | `app/engines/outfit.py` |
+| **AI 换装** | **仅限 AI 生成图**（须勾选确认；自动检测 SD/ComfyUI/Midjourney/即梦等元数据线索）；画笔/矩形蒙版 + 服装描述，本地换装重绘衣物，蒙版外保持原图；默认 SD1.5 Inpainting，可在设置页切换 RealisticVision 写实包或 SDXL 高质包（实验性，≥8GB），可选 LCM-LoRA 加速；按显卡档位自动选择 512/640/768px 与步数，OOM 自动降分辨率 | `app/engines/outfit.py`、`app/runtime/gpu_profile.py` |
 | **文稿净化** | 一个模块合并输出：①格式修正（中文标点/空格/不可见字符/标准 DOCX 排版）②去 AI 格式与水印（Markdown 标记、Emoji、AI 声明/标签、页眉页脚水印/图片）；支持 `.docx/.txt/.md` 输入，输出 `.docx/.txt` | `app/engines/doc_clean.py` |
 | **批量处理** | 多文件 / 递归文件夹队列；工作流：快速高清、格式转换、文稿净化、分离音视频，以及固定串联预设「图片高清 1080p → WebP」「文稿净化 → HTML」；支持暂停（当前文件完成后）/取消/失败项重试、逐条状态与错误原因、统一输出目录与一键打开；`.jingying.json` 工程保存文件清单/工作流/参数/输出目录 | `app/engines/batch.py`、`batch_page.py` |
 | **小组联动** | 发起局域网小组：显示局域网地址 + 6 位房间码；同一 Wi‑Fi 的手机/电脑用浏览器加入、选分工、拖拽上传素材（支持批量处理全部格式，默认单文件上限 2 GB）；发起端查看成员并调整其分工，把上传文件分配给成员并指定功能（去水印/快速高清/格式转换/文稿净化/文稿→HTML/分离音视频/高清→WebP/AI 换装/质检整理）；自动任务一键处理并把结果回传给成员下载，人工任务可在对应功能页打开或手动标记完成；会话持久化到 `outputs/group_session/` | `app/engines/group.py`、`group_page.py` |
-| **设置与模型** | 查看运行环境（版本/GPU/FFmpeg/模型目录）；LaMa 与 SD1.5 模型状态检查、SHA256 校验/修复与按需下载（带进度/取消）；临时目录设置（立即 + 下次启动生效）；导出一键诊断信息文本 | `app/engines/model_manager.py`、`settings_page.py` |
+| **设置与模型** | 查看运行环境（版本/GPU 档位/FFmpeg/模型目录）；显卡档位自动/手动覆盖（低 ≤4.5GB / 中 5–7.5GB / 高 ≥8GB）；AI 换装模型切换；5 个模型包按需下载/SHA256 校验（LaMa、SD1.5、LCM-LoRA、RealisticVision、SDXL，**全部不自动下载**）；模型目录可迁移到用户目录/其他磁盘；临时目录设置；诊断信息导出；**应用内更新**（配置 HTTPS 或本地 `latest.json`，增量下载、退出后替换、失败回滚，可选每 24h 自动检查） | `app/engines/model_manager.py`、`app/runtime/gpu_profile.py`、`app/runtime/updater.py`、`settings_page.py` |
 | **API 与 MCP** | 配置 OpenAI 兼容 Base URL / 模型 / API Key（Key 存 Windows 凭据管理器），测试连接与对话；把工作台能力作为 **MCP 插件**（`python -m app.mcp_server`，8 个工具）提供给外部 AI 客户端 | `app/engines/api_settings.py`、`app/mcp_server.py` |
 
 **界面与效率（v0.5.0）**：六套主题（极简白/奶油杏/雾霭蓝/森屿绿/暮霞紫/静夜黑）并补齐表格/菜单样式；左侧「最近文件」菜单（最多 8 条，QSettings 记忆）；单个图片/视频/音频/文稿/GIF 拖入自动分派到对应页面，多个文件或文件夹拖入直接进入批量队列；各任务页完成后可「打开输出位置」；重复双击快捷方式只保留一个实例并唤起已有窗口。GIF 动图统一按视频处理（格式转换/快速高清/批量不再当静态图）。
@@ -41,14 +41,20 @@ cd J:\dev\watermark-mosaic-studio
 - `models/lama.pt`：去水印 LaMa（≈196.6 MiB）
 - `models/sd15-inpaint/`：离线 AI 换装 SD1.5 Inpainting（13 个文件，≈2035 MiB）
 
-缺失时重新下载：
+缺失时按需下载（模型不会随安装包分发，也不会在启动时自动下载）：
 
 ```powershell
+.venv\Scripts\python.exe scripts\download_models.py --list
 .venv\Scripts\python.exe scripts\download_models.py --name lama
 .venv\Scripts\python.exe scripts\download_models.py --name sd15-inpaint
+.venv\Scripts\python.exe scripts\download_models.py --name lcm-lora-sdv1-5            # 可选：4–8 步加速
+.venv\Scripts\python.exe scripts\download_models.py --name realisticvision-inpaint    # 可选：写实向换装
+.venv\Scripts\python.exe scripts\download_models.py --name sdxl-inpaint              # 可选：≥8GB 显存实验性
 # 仅校验
 .venv\Scripts\python.exe scripts\download_models.py --name sd15-inpaint --check
 ```
+
+显卡档位覆盖（默认按实际显存自动分档，也可在设置页选择）：`JINGYING_GPU_PROFILE=auto|low|mid|high`。冻结版模型默认存于 `%LOCALAPPDATA%\JingYing\models`（可在设置页修改，建议放到空间充足的磁盘）。
 
 ## 命令行示例
 
@@ -91,13 +97,14 @@ $env:QT_QPA_PLATFORM='offscreen'
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-当前测试覆盖（全量 50 例）：
+当前测试覆盖（全量 60 例 = 旧 50 例 + v0.7.0 新增 10 例）：
 - 旧基线 8 例：图片/视频去水印引擎与 GUI 全流程；
 - 工作台引擎 10 例：格式转换、快速高清、分离音视频、文稿净化（TXT/DOCX/水印剥离/排版）、AI 换装门禁与真实 SD1.5 生成（模型缺失自动跳过）；
 - 工作台 GUI 6 例：十页导航、格式转换（图片与文稿）、快速高清自定义倍率、分离音视频、文稿净化预览/导出、AI 换装门禁、六主题切换与 API 页面；
 - v0.4.0 8 例：视频新格式转换、文稿全格式互转、六套主题样式、主题应用、API 配置/模拟 HTTP、MCP 协议与工具、MCP stdio 子进程自检；
 - v0.5.0 13 例：GIF 动图转 MP4、批量高清与预设串联（含短边已达标跳过放大）、混合工作流与单文件失败隔离、暂停/取消/重试、目录递归收集、模型状态/下载进度/取消（模拟下载）、最近文件、设置页诊断与临时目录、批量页端到端/工程保存恢复/失败重试、全局拖放分派/最近菜单/主题表格样式；
 - v0.6.0 新增 5 例：小组会话存储/加入/分工/权限/持久化、局域网 HTTP 加入/上传/路径穿越防护/格式与空文件校验/原文件与结果下载/人工与自动任务流、上传大小上限 413、自动任务失败隔离与重试、小组联动页 GUI 端到端（启动服务→浏览器加入上传→调整分工→分配→自动处理→送入批量）。
+- v0.7.0 新增 10 例：三档显卡识别（含 5060 桌面/5060 Laptop/3050 Laptop 4/6GB）与 `JINGYING_GPU_PROFILE` 覆盖、模型注册表与可选包按需下载（模拟）、换装模型选择与模型目录解析、LCM 与档位默认参数、更新检查/增量计划/下载/应用、应用失败回滚、清单路径安全与最低兼容版本校验、清单生成脚本输出、设置页 v0.7 区块（模型状态、档位提示、更新按钮）。
 
 ## 当前限制与后续路线
 
@@ -110,8 +117,10 @@ $env:QT_QPA_PLATFORM='offscreen'
 - 在线 API：已实现 **OpenAI 兼容对话接口的配置、连通性测试与文本对话**；图片/视频类在线生成（在线换装、云端超分等）尚未接入，见 `docs/ONLINE_OFFLINE_PLAN.md`。
 - MCP 插件：本地 stdio 服务器，默认需要本机 Python 环境（`.venv`），不随 GUI 打包成单文件 exe。
 - **小组联动**：仅面向同一可信局域网（HTTP，无 TLS/账号体系，靠 6 位房间码限制加入）；默认保存目录在项目 `outputs/group_session/`；自动任务复用批量引擎的 6 个工作流，去水印与 AI 换装不在浏览器内运行，需在发起端功能页人工处理；成员手动更新状态仅限分配给本人的非自动任务。
-- 去马赛克（Real-ESRGAN / CodeFormer）、隐私打码、OCR 自动选区、移动水印关键帧跟踪、HD/转换前后对比、文稿差异高亮、长视频断点续跑尚未实现；**Windows 打包脚本已提供（`scripts/build_windows.ps1`、`docs/PACKAGING.md`），但本机尚未安装 PyInstaller，安装包尚未实际构建验证**。
-- 本机 GPU 为 RTX 4050 Laptop 6GB；依赖、缓存、模型和临时文件放在 `J:` 盘（C 盘空间紧张）。
+- 去马赛克（Real-ESRGAN / CodeFormer）、隐私打码、OCR 自动选区、移动水印关键帧跟踪、HD/转换前后对比、文稿差异高亮、长视频断点续跑尚未实现；**v0.7.0 已提供轻量安装包（不含模型，1.89 GB）与通用应用内更新（HTTPS/本地清单 + 增量 + 回滚）**，已通过静默安装与启动验证；打包与更新说明见 `docs/PACKAGING.md`。
+- 本机 GPU 为 RTX 4050 Laptop 6GB（中档）；RTX 5060 桌面端（8GB，高档，可选 SDXL）、5060 Laptop、3050 Laptop（低/中档）按实际显存自动分档并支持手动覆盖。依赖、缓存、模型和临时文件放在 `J:` 盘（C 盘空间紧张）；安装版模型默认在 `%LOCALAPPDATA%\JingYing\models`，建议在设置页改到 `J:` 盘。
+- 模型包**不默认下载**，也不随安装包分发；安装包只包含程序本体、FFmpeg/ffprobe 与更新器。
+- v0.7.0 未实测项：真实 HTTPS 托管更新的端到端升级、真实数 GB 模型包下载；GUI 手动安装/卸载界面点击（静默安装与启动已验证）。
 
 ## 目录
 
@@ -120,7 +129,7 @@ docs/ARCHITECTURE.md         底层框架、运行原理、工作模式、依赖
 docs/WORKBENCH_PLAN.md       六模块工作台扩展方案
 docs/ONLINE_OFFLINE_PLAN.md  在线+离线双模式方案（API 配置/对话已实现，在线图像编辑待接）
 docs/MCP_PLUGIN.md           MCP 插件使用说明与工具参数
-docs/PACKAGING.md            Windows 打包说明（脚本已备，未构建验证）
+docs/PACKAGING.md            Windows 打包、安装器与应用内更新（v0.7.0）
 mcp.json.example             外部客户端 MCP 配置模板
 models/README.md             模型清单、校验值与下载说明
 scripts/download_models.py   模型下载/校验脚本

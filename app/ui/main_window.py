@@ -454,6 +454,11 @@ class MainWindow(QMainWindow):
             btn.setChecked(i == index)
             btn.blockSignals(False)
         self.setWindowTitle(f"净影 · {self._page_titles[index]}")
+        if index == 4:
+            try:
+                self.outfit_page.on_page_shown()
+            except Exception:  # noqa: BLE001
+                pass
 
     # ---------- 模式与素材 ----------
     def _sync_mode_buttons(self) -> None:

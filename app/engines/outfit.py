@@ -22,45 +22,103 @@ from app.engines.common import CancelledError, ProgressFn
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
-def model_dir() -> Path:
-    env = os.environ.get("JINGYING_SD15_DIR")
-    if env:
-        return Path(env)
-    base = os.environ.get("JINGYING_MODEL_DIR")
-    if base:
-        return Path(base) / "sd15-inpaint"
-    return PROJECT_ROOT / "models" / "sd15-inpaint"
+def active_model_key() -> str:
+    """当前换装底座：JINGYING_OUTFIT_MODEL > 设置页 QSettings > 默认 sd15-inpaint。"""
+    try:
+        from app.engines import model_manager
+
+        return model_manager.outfit_model_key()
+    except Exception:  # noqa: BLE001
+        return os.environ.get("JINGYING_OUTFIT_MODEL", "sd15-inpaint")
 
 
-_REQUIRED = [
-    ("model_index.json", 548),
-    ("scheduler/scheduler_config.json", 313),
-    ("text_encoder/config.json", 617),
-    ("tokenizer/merges.txt", 524619),
-    ("tokenizer/special_tokens_map.json", 472),
-    ("tokenizer/tokenizer_config.json", 806),
-    ("tokenizer/vocab.json", 1059962),
-    ("vae/config.json", 552),
-    ("text_encoder/model.fp16.safetensors", 246144864),
-    ("vae/diffusion_pytorch_model.fp16.safetensors", 167335342),
-    ("feature_extractor/preprocessor_config.json", 342),
-    ("unet/config.json", 748),
-    ("unet/diffusion_pytorch_model.fp16.safetensors", 1719154104),
-]
+def model_dir(key: str | None = None) -> Path:
+    key = key or active_model_key()
+    if key == "sd15-inpaint":
+        env = os.environ.get("JINGYING_SD15_DIR")
+        if env:
+            return Path(env)
+    try:
+        from app.engines import model_manager
+
+        return model_manager.model_path(key)
+    except Exception:  # noqa: BLE001
+        base = os.environ.get("JINGYING_MODEL_DIR")
+        root = Path(base) if base else PROJECT_ROOT / "models"
+        return root / key
 
 
-def missing_model_files() -> list[str]:
-    root = model_dir()
+def _model_files(key: str | None = None) -> list[tuple[str, int, str]]:
+    from scripts.download_models import model_files
+
+    return model_files(key or active_model_key())
+
+
+def _required_for(key: str | None = None) -> list[tuple[str, int]]:
+    return [(rel, size) for rel, size, _ in _model_files(key)]
+
+
+_REQUIRED = _required_for("sd15-inpaint")
+
+
+def missing_model_files(key: str | None = None) -> list[str]:
+    use_key = key or active_model_key()
+    root = model_dir(use_key)
     missing = []
-    for rel, size in _REQUIRED:
+    for rel, size in _required_for(use_key):
         p = root / rel
         if not p.exists() or p.stat().st_size != size:
             missing.append(rel)
     return missing
 
 
-def model_ready() -> bool:
-    return not missing_model_files()
+def model_ready(key: str | None = None) -> bool:
+    return not missing_model_files(key)
+
+
+def lcm_ready() -> bool:
+    try:
+        from app.engines import model_manager
+
+        return bool(model_manager.model_status("lcm-lora-sdv1-5", deep=False)["ok"])
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def outfit_defaults() -> dict:
+    """按显卡档位与是否安装 LCM-LoRA 给出界面默认步数/CFG/分辨率。"""
+    from app.runtime.gpu_profile import active_profile
+
+    prof = active_profile()
+    key = active_model_key()
+    use_lcm = lcm_ready() and key in ("sd15-inpaint", "realisticvision-inpaint")
+    if use_lcm:
+        steps, guidance = 6, 1.5
+    elif key == "sdxl-inpaint":
+        steps, guidance = max(18, int(prof["outfit_steps"]) - 2), 6.0
+    else:
+        steps, guidance = int(prof["outfit_steps"]), float(prof["outfit_guidance"])
+    return {
+        "model_key": key,
+        "model_name": model_info_name(key),
+        "lcm": use_lcm,
+        "steps": int(steps),
+        "guidance": float(guidance),
+        "max_side": int(prof["outfit_max_side"]),
+        "tier": prof["tier"],
+        "tier_label": prof["tier_label"],
+        "supports_sdxl": bool(prof.get("supports_sdxl")),
+        "override": prof.get("override", "auto"),
+    }
+
+
+def model_info_name(key: str) -> str:
+    try:
+        from scripts.download_models import model_info
+
+        return model_info(key)["name"]
+    except Exception:  # noqa: BLE001
+        return key
 
 
 AI_META_KEYWORDS = (
@@ -238,73 +296,145 @@ def _fit_target_size(width: int, height: int, max_side: int = 768) -> tuple[int,
 
 _PIPELINE = None
 _PIPELINE_MODE = None
+_PIPELINE_SIG = None
+_PIPELINE_LCM_ACTIVE = False
+_PIPELINE_NOTE = ""
+
+
+def _lcm_dir() -> Path:
+    from app.engines import model_manager
+
+    return model_manager.model_path("lcm-lora-sdv1-5")
 
 
 def _get_pipeline():
-    global _PIPELINE, _PIPELINE_MODE
-    if _PIPELINE is not None:
-        return _PIPELINE
+    global _PIPELINE, _PIPELINE_MODE, _PIPELINE_SIG, _PIPELINE_LCM_ACTIVE, _PIPELINE_NOTE
     import torch
-    from diffusers import StableDiffusionInpaintPipeline
+    from app.runtime.gpu_profile import active_profile
 
-    root = model_dir()
-    if not model_ready():
-        missing = missing_model_files()
+    key = active_model_key()
+    lcm_ok = lcm_ready() and key in ("sd15-inpaint", "realisticvision-inpaint")
+    sig = (key, lcm_ok, torch.cuda.is_available(), os.environ.get("JINGYING_GPU_PROFILE", ""))
+    if _PIPELINE is not None and _PIPELINE_SIG == sig:
+        return _PIPELINE
+    if _PIPELINE is not None:
+        _reset_pipeline()
+
+    root = model_dir(key)
+    if not model_ready(key):
+        missing = missing_model_files(key)
+        name = model_info_name(key)
         raise RuntimeError(
-            "SD1.5 Inpainting 模型不完整，请运行：python scripts/download_models.py --name sd15-inpaint\n"
+            f"{name} 模型不完整，请在「设置与模型」页按需下载对应模型包。\n"
             f"缺失：{', '.join(missing[:4])}{'…' if len(missing) > 4 else ''}"
         )
+    prof = active_profile()
+    from scripts.download_models import model_info
+
+    meta = model_info(key)
+    variant = meta.get("variant")
     dtype = torch.float16 if torch.cuda.is_available() else torch.float32
-    pipe = StableDiffusionInpaintPipeline.from_pretrained(
-        str(root),
-        torch_dtype=dtype,
-        variant="fp16" if dtype == torch.float16 else None,
-        safety_checker=None,
-        feature_extractor=None,
-        requires_safety_checker=False,
-        local_files_only=True,
-    )
+    _PIPELINE_NOTE = ""
+
+    if key == "sdxl-inpaint":
+        if not (torch.cuda.is_available() and prof.get("supports_sdxl")):
+            raise RuntimeError(
+                "SDXL Inpainting 需要 CUDA 且显存 ≥ 8GB（建议 RTX 5060 桌面端/5060 Laptop 等高档显卡）。"
+                "当前设备不满足，请在设置页改用 SD1.5 或 RealisticVision。"
+            )
+        from diffusers import StableDiffusionXLInpaintPipeline
+
+        pipe = StableDiffusionXLInpaintPipeline.from_pretrained(
+            str(root),
+            torch_dtype=dtype,
+            variant=variant,
+            local_files_only=True,
+            add_watermarker=False,
+        )
+        # 8GB 显存下 SDXL 需要把子模块按需放到 GPU，避免一次占满
+        try:
+            pipe.enable_model_cpu_offload()
+            _PIPELINE_MODE = "cuda_offload"
+        except Exception:  # noqa: BLE001
+            pipe = pipe.to("cuda")
+            _PIPELINE_MODE = "cuda"
+    else:
+        from diffusers import StableDiffusionInpaintPipeline
+
+        pipe = StableDiffusionInpaintPipeline.from_pretrained(
+            str(root),
+            torch_dtype=dtype,
+            variant=variant,
+            safety_checker=None,
+            feature_extractor=None,
+            requires_safety_checker=False,
+            local_files_only=True,
+        )
+        if torch.cuda.is_available():
+            pipe = pipe.to("cuda")
+            _PIPELINE_MODE = "cuda"
+        else:
+            _PIPELINE_MODE = "cpu"
+            # CPU 内存/速度受限时才开启注意力切分；CUDA 上开启 "max" 会把速度拖慢几十倍
+            try:
+                pipe.enable_attention_slicing("max")
+            except Exception:  # noqa: BLE001
+                pass
+
     if torch.cuda.is_available():
-        pipe = pipe.to("cuda")
-        _PIPELINE_MODE = "cuda"
         try:
             torch.backends.cuda.matmul.allow_tf32 = True
             torch.backends.cudnn.allow_tf32 = True
-        except Exception:
+        except Exception:  # noqa: BLE001
             pass
-    else:
-        _PIPELINE_MODE = "cpu"
-        # CPU 内存/速度受限时才开启注意力切分；CUDA 上开启 "max" 会把速度拖慢几十倍
+
+    _PIPELINE_LCM_ACTIVE = False
+    if lcm_ok:
         try:
-            pipe.enable_attention_slicing("max")
-        except Exception:
-            pass
+            from diffusers import LCMScheduler
+
+            pipe.load_lora_weights(str(_lcm_dir()), weight_name="pytorch_lora_weights.safetensors")
+            pipe.scheduler = LCMScheduler.from_config(pipe.scheduler.config)
+            try:
+                pipe.fuse_lora()
+            except Exception:  # noqa: BLE001
+                pass
+            _PIPELINE_LCM_ACTIVE = True
+            _PIPELINE_NOTE = "LCM-LoRA 加速已启用（建议 4–8 步，CFG 1.0–2.0）"
+        except Exception as exc:  # noqa: BLE001
+            _PIPELINE_LCM_ACTIVE = False
+            _PIPELINE_NOTE = f"LCM-LoRA 加载失败，已回退默认调度器：{exc}"
+
     try:
         pipe.vae.enable_slicing()
-    except Exception:
+    except Exception:  # noqa: BLE001
         pass
     try:
         pipe.vae.enable_tiling()
-    except Exception:
+    except Exception:  # noqa: BLE001
         pass
     try:
         pipe.set_progress_bar_config(disable=True)
-    except Exception:
+    except Exception:  # noqa: BLE001
         pass
     _PIPELINE = pipe
+    _PIPELINE_SIG = sig
     return pipe
 
 
 def _reset_pipeline() -> None:
-    global _PIPELINE, _PIPELINE_MODE
+    global _PIPELINE, _PIPELINE_MODE, _PIPELINE_SIG, _PIPELINE_LCM_ACTIVE, _PIPELINE_NOTE
     _PIPELINE = None
     _PIPELINE_MODE = None
+    _PIPELINE_SIG = None
+    _PIPELINE_LCM_ACTIVE = False
+    _PIPELINE_NOTE = ""
     try:
         import torch
 
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-    except Exception:
+    except Exception:  # noqa: BLE001
         pass
 
 
@@ -313,21 +443,41 @@ def get_outfit_pipeline_for_offscreen():
     return _get_pipeline()
 
 
+def pipeline_runtime_info() -> dict:
+    """当前已加载换装管线的运行信息（用于界面提示）。"""
+    return {
+        "mode": _PIPELINE_MODE,
+        "lcm": bool(_PIPELINE_LCM_ACTIVE),
+        "note": _PIPELINE_NOTE,
+        "loaded": _PIPELINE is not None,
+    }
+
+
 def inpaint_outfit(
     rgb: np.ndarray,
     mask: np.ndarray,
     user_text: str,
     *,
     negative_prompt: str = "",
-    steps: int = 24,
-    guidance: float = 7.0,
+    steps: int | None = None,
+    guidance: float | None = None,
     seed: int | None = None,
-    max_side: int = 768,
+    max_side: int | None = None,
     feather: float = 4.0,
     progress_cb: ProgressFn | None = None,
     cancel_event: threading.Event | None = None,
 ) -> dict:
     """在蒙版内按文字描述换装，蒙版外尽量保持原像素。返回 {'rgb': arr, 'seed': int, 'prompt': str, 'negative': str}。"""
+    defaults = outfit_defaults()
+    if steps is None:
+        steps = defaults["steps"]
+    if guidance is None:
+        guidance = defaults["guidance"]
+    if max_side is None:
+        max_side = defaults["max_side"]
+    steps = int(steps)
+    guidance = float(guidance)
+    key = defaults["model_key"]
     if rgb is None or rgb.ndim != 3:
         raise ValueError("缺少原图")
     h, w = rgb.shape[:2]
@@ -356,7 +506,12 @@ def inpaint_outfit(
     pil_mask = Image.fromarray(m, mode="L")
 
     last_err: Exception | None = None
-    for max_side_try in (int(max_side), 640, 512):
+    base_side = int(max(384, max_side))
+    size_candidates: list[int] = [base_side]
+    for v in (640, 512, 384):
+        if v < base_side and v not in size_candidates:
+            size_candidates.append(v)
+    for max_side_try in size_candidates:
         tw, th = _fit_target_size(w, h, max_side_try)
         if progress_cb:
             progress_cb(0, f"准备换装：缩放至 {tw}×{th}，共 {steps} 步…")
@@ -401,7 +556,15 @@ def inpaint_outfit(
             final = np.clip(composed, 0, 255).round().astype(np.uint8)
             if progress_cb:
                 progress_cb(100, "换装完成")
-            return {"rgb": final, "seed": seed, "prompt": prompt, "negative": negative, "size": (tw, th)}
+            return {
+                "rgb": final,
+                "seed": seed,
+                "prompt": prompt,
+                "negative": negative,
+                "size": (tw, th),
+                "model": key,
+                "lcm": bool(_PIPELINE_LCM_ACTIVE),
+            }
         except CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001

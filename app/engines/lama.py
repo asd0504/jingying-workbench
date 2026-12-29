@@ -24,24 +24,33 @@ _ENGINE: "LamaEngine | None" = None
 
 
 def find_lama_model() -> Path:
+    from app.runtime.paths import models_dir
+
     env = os.environ.get("JINGYING_LAMA_PATH")
     candidates = [Path(env)] if env else []
-    model_dir = Path(os.environ.get("JINGYING_MODEL_DIR", PROJECT_ROOT / "models"))
+    model_dir = models_dir()
     candidates += [model_dir / "lama.pt", model_dir / "big-lama.pt", PROJECT_ROOT / "models" / "lama.pt"]
     for p in candidates:
         if p.exists():
             return p
     raise FileNotFoundError(
-        "未找到 LaMa 模型权重（models/lama.pt）。请先运行 models 下载脚本，或设置 JINGYING_LAMA_PATH。"
+        f"未找到 LaMa 模型权重（{models_dir() / 'lama.pt'}）。请在「设置与模型」页按需下载 去水印模型。"
     )
 
 
 def get_lama_engine(prefer_cuda: bool = True) -> "LamaEngine":
-    """进程内单例：同一时刻只驻留一份 LaMa 权重。"""
+    """进程内单例：同一时刻只驻留一份 LaMa 权重；档位变化时同步 max_side。"""
     global _ENGINE
     with _ENGINE_LOCK:
         if _ENGINE is None:
             _ENGINE = LamaEngine(prefer_cuda=prefer_cuda)
+        else:
+            try:
+                from app.runtime.gpu_profile import active_profile
+
+                _ENGINE.max_side = int(active_profile()["lama_max_side"])
+            except Exception:  # noqa: BLE001
+                pass
         return _ENGINE
 
 
@@ -50,9 +59,16 @@ class LamaEngine:
         self,
         model_path: str | os.PathLike[str] | None = None,
         prefer_cuda: bool = True,
-        max_side: int = 960,
+        max_side: int | None = None,
         context: int = 96,
     ) -> None:
+        if max_side is None:
+            try:
+                from app.runtime.gpu_profile import active_profile
+
+                max_side = int(active_profile()["lama_max_side"])
+            except Exception:  # noqa: BLE001
+                max_side = 960
         self.model_path = Path(model_path) if model_path else find_lama_model()
         self.device = pick_device(prefer_cuda)
         self.max_side = int(max_side)

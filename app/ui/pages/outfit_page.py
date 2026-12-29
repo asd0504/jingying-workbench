@@ -34,13 +34,18 @@ from app.engines.image_ops import (
     load_image,
     save_image,
 )
+from app.engines.model_manager import download_model, format_gb
 from app.engines.outfit import (
+    active_model_key,
     detect_ai_image,
     inpaint_outfit,
-    missing_model_files,
     model_dir,
+    model_info_name,
+    missing_model_files,
     model_ready,
+    outfit_defaults,
 )
+from app.runtime.gpu_profile import active_profile
 from app.ui.canvas import ImageCanvas
 from app.ui.pages.shared import BaseTaskPage, MainCard, SideCard, open_in_explorer, section_label
 from app.ui.recent import add_recent
@@ -201,6 +206,7 @@ class OutfitPage(BaseTaskPage):
         form.addRow("引导 CFG", self.cfg_spin)
         form.addRow("随机种子", self.seed_spin)
         side.body.addLayout(form)
+        self._apply_profile_defaults()
 
         self.show_orig_btn = QPushButton("查看原图对比")
         self.show_orig_btn.setCheckable(True)
@@ -237,53 +243,71 @@ class OutfitPage(BaseTaskPage):
         side.body.addWidget(self.model_btn)
         side.body.addStretch(1)
 
-    # ---------- 模型 ----------
+    # ---------- 模型与显卡档位 ----------
+    def _apply_profile_defaults(self) -> None:
+        try:
+            defaults = outfit_defaults()
+        except Exception:  # noqa: BLE001
+            return
+        self.steps_spin.setRange(4, 40)
+        self.steps_spin.setValue(int(defaults["steps"]))
+        self.cfg_spin.setValue(float(defaults["guidance"]))
+
+    def on_page_shown(self) -> None:
+        """从设置页切回时，模型选择/档位可能已变化。"""
+        self._apply_profile_defaults()
+        self._refresh_model_status()
+        self.refresh_actions()
+
     def _refresh_model_status(self) -> None:
-        if model_ready():
-            self.model_status_label.setText("离线 SD1.5 Inpainting 模型已就绪（FP16，本地目录 models/sd15-inpaint）。")
-            self.model_btn.setText("模型已就绪")
+        key = active_model_key()
+        defaults = outfit_defaults()
+        model_name = model_info_name(key)
+        if model_ready(key):
+            lcm_text = "LCM-LoRA 已启用" if defaults.get("lcm") else "未启用 LCM 加速"
+            self.model_status_label.setText(
+                f"换装模型：{model_name} 已就绪（{model_dir(key)}）。\n"
+                f"显卡档位：{defaults['tier_label']} · 推荐 {defaults['max_side']}px · {lcm_text}。"
+            )
+            self.model_btn.setText("换装模型已就绪")
             self.model_btn.setEnabled(False)
         else:
-            missing = missing_model_files()
+            missing = missing_model_files(key)
+            try:
+                from scripts.download_models import model_info
+
+                size_text = format_gb(model_info(key)["size"])
+            except Exception:  # noqa: BLE001
+                size_text = "约 2.1GB"
             self.model_status_label.setText(
-                f"离线模型未就绪（缺少 {len(missing)} 个文件，约 2.1GB）。\n可运行 scripts/download_models.py --name sd15-inpaint 下载。"
+                f"换装模型：{model_name} 未就绪（缺少 {len(missing)} 个文件，约 {size_text}）。\n"
+                "模型不会自动下载：可在「设置与模型」页按需选择下载，或点下方按钮下载当前换装模型。"
             )
-            self.model_btn.setText("下载 SD1.5 模型（约 2.1GB）")
+            self.model_btn.setText(f"下载当前换装模型（约 {size_text}）")
             self.model_btn.setEnabled(not self._busy)
 
     def _on_model_action(self) -> None:
         if self._busy:
             return
-        if model_ready():
+        key = active_model_key()
+        if model_ready(key):
             self._refresh_model_status()
             return
-        script = Path(__file__).resolve().parents[3] / "scripts" / "download_models.py"
-        if not script.exists():
-            QMessageBox.warning(self, "找不到下载脚本", f"未找到：{script}")
-            return
+        model_name = model_info_name(key)
 
         def job(progress, cancel):
-            progress(0, 0, "正在下载 SD1.5 模型（约 2.1GB），请保持网络畅通…")
-            env = dict(**__import__("os").environ)
-            env.setdefault("TMP", r"J:\dev\.cache\tmp")
-            env.setdefault("TEMP", r"J:\dev\.cache\tmp")
-            proc = subprocess.run(
-                [sys.executable, str(script), "--name", "sd15-inpaint"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                env=env,
+            progress(0, 100, f"正在按需下载 {model_name}，请保持网络畅通…")
+            download_model(
+                key,
+                progress_cb=lambda pct, total, msg: progress(int(pct), int(total), str(msg)),
+                cancel_event=cancel,
             )
-            if cancel.is_set():
-                raise CancelledError("已取消")
-            if proc.returncode != 0:
-                raise RuntimeError((proc.stderr or proc.stdout or "模型下载失败")[-800:])
             return "模型下载完成"
 
         def done(_):
+            self._apply_profile_defaults()
             self._refresh_model_status()
-            self._set_status("SD1.5 离线模型已就绪，可以开始换装。")
+            self._set_status(f"{model_name} 已就绪，可以开始换装。")
             self.refresh_actions()
 
         self.start_job(job, done)
@@ -456,8 +480,15 @@ class OutfitPage(BaseTaskPage):
         text = self.prompt_edit.toPlainText().strip()
         if not text:
             raise ValueError("请输入服装描述。")
+        defaults = outfit_defaults()
+        if defaults["model_key"] == "sdxl-inpaint" and not defaults["supports_sdxl"]:
+            raise ValueError(
+                "SDXL Inpainting 需要 CUDA 且显存 ≥ 8GB；当前档位不满足，请在设置页改用 SD1.5 或 RealisticVision。"
+            )
         if not model_ready():
-            raise ValueError("离线 SD1.5 模型未就绪，请先下载模型。")
+            raise ValueError(
+                f"换装模型「{defaults['model_name']}」未就绪，请在设置页按需下载。"
+            )
         return {
             "rgb": rgb,
             "mask": mask,
@@ -508,7 +539,7 @@ class OutfitPage(BaseTaskPage):
             self.refresh_actions()
 
         self.start_job(job, done)
-        self._set_status("正在加载/执行本地 SD1.5 换装…")
+        self._set_status(f"正在加载/执行本地换装（{outfit_defaults()['model_name']}）…")
 
     def _on_export(self) -> None:
         if self._busy or self.image_rgb is None or not self.image_path:
@@ -568,4 +599,4 @@ class OutfitPage(BaseTaskPage):
             self.refresh_actions()
 
         self.start_job(job, done)
-        self._set_status("正在执行本地 SD1.5 换装…")
+        self._set_status(f"正在执行本地换装（{outfit_defaults()['model_name']}）…")

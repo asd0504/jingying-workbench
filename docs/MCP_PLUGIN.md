@@ -4,7 +4,7 @@
 
 - 启动命令：`.venv\Scripts\python.exe -m app.mcp_server`（工作目录必须是项目根 `J:\dev\watermark-mosaic-studio`）
 - 协议：MCP over stdio，每行一条 JSON-RPC 2.0 消息；stdout 只输出协议，不写日志
-- 版本：v0.6.0，协议版本 `2024-11-05`
+- 版本：v0.7.0，协议版本 `2024-11-05`
 - 所有工具直接读写本机文件，默认自动追加 `_1`/`_2` 不覆盖已有文件；不联网（除 `api_chat` 会调用你自己配置的 API）
 
 ## 在 GUI 里获取配置

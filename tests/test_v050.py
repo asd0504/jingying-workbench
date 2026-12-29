@@ -271,7 +271,9 @@ def test_settings_page_status_diagnostics_and_temp_dir(qtbot, tmp_path: Path, mo
     diag = tmp_path / "diag.txt"
     out = sp.export_diagnostics(diag)
     text = Path(out).read_text(encoding="utf-8")
-    assert "净影工作台诊断信息" in text and "版本：0.6.0" in text and "LaMa 去水印模型" in text and "FFmpeg" in text
+    from app import __version__
+
+    assert "净影工作台诊断信息" in text and f"版本：{__version__}" in text and "LaMa 去水印模型" in text and "FFmpeg" in text
 
     # 临时目录保存：写 env / tempfile.tempdir / QSettings
     class FakeSettings:

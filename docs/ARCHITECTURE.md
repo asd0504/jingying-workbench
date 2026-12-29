@@ -635,3 +635,57 @@ tests/test_v060.py             v0.6.0 新增 5 例测试
 - 同步更新 `tests/test_workbench_gui.py`（10 页导航、API 索引 9）与 `tests/test_v050.py`（设置页索引 8、诊断版本 0.6.0）。
 - 版本：`app/__init__.py`、`pyproject.toml`、`app/mcp_server.py::SERVER_VERSION`、`docs/MCP_PLUGIN.md` 更新为 `0.6.0`。
 - 已知未验证 / 限制：未做真机跨设备局域网实测（需 Windows 防火墙允许 Python 访问专用网络）；无 TLS/账号体系；打包安装包仍未实际构建。
+
+## 15. v0.7.0 运行原理补充（显存档位、按需模型、应用内更新）
+
+### 15.1 运行时目录（`app/runtime/paths.py`）
+
+- `is_frozen()`：`sys.frozen` 为真即安装版（PyInstaller onedir，`sys._MEIPASS` 指向 `_internal`）。
+- `app_data_dir()`：`%LOCALAPPDATA%\JingYing`（环境变量 `JINGYING_DATA_DIR` 可覆盖）。安装版本的数据与模型不放在安装目录，卸载/覆盖更新不会丢失，也避免写入 Program Files 权限问题。
+- `default_model_dir()`：安装版默认 `%LOCALAPPDATA%\JingYing\models`（`JINGYING_MODEL_DIR` 可覆盖）；源码版默认项目 `models/`。设置页可选目录并持久化到 QSettings `modelDir`，调用 `set_model_dir()` 后各引擎动态读取。
+- `app_data_dir()/updates/v<ver>/` 为更新暂存区，`settings`/`diagnostics`/`favorites` 等用户数据同样在此。
+
+### 15.2 显存分档（`app/runtime/gpu_profile.py`）
+
+| 档位 | 显存范围 | LaMa 长边 | 换装分辨率 | 默认步数 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| low | ≤ 4.5 GB | 720 | 512 | 18 | 如 RTX 3050 Laptop 4GB；SDXL 禁用 |
+| mid | > 4.5 且 < 7.5 GB | 960 | 640 | 22 | 如 RTX 4050/5060 Laptop 6GB/8GB 共享；SDXL 禁用 |
+| high | ≥ 7.5 GB | 1280 | 768 | 26 | 如 RTX 5060 桌面端 8GB；可选 SDXL（需 CUDA） |
+
+- 实际显存取自 `torch.cuda.get_device_properties(0).total_memory`，结合显卡名识别 5060 桌面 / 5060 Laptop / 3050 Laptop 并给出说明；`JINGYING_GPU_PROFILE=auto|low|mid|high` 或 QSettings `gpuProfile` 可手动覆盖。
+- 换装中若 CUDA OOM，按当前档位动态分辨率列表逐级降低重试；LaMa 仍用“ROI 长边受限 + OOM 对半降”的双重保护。
+- 换装默认参数由 `outfit_defaults()` 计算：启用 LCM-LoRA 时降到 4–8 步、CFG 1.5；未启用时按档位使用默认调度器步数与 CFG。
+
+### 15.3 模型注册表与按需下载（`scripts/download_models.py`、`app/engines/model_manager.py`）
+
+- `ALL_MODEL_KEYS`：`lama`、`sd15-inpaint`、`lcm-lora-sdv1-5`、`realisticvision-inpaint`、`sdxl-inpaint`。
+- 每个模型包声明：名称、用途、是否必需、文件清单（相对路径、大小、可选 SHA256）、总大小、说明。小体积 JSON/配置文件 SHA 为空时按大小校验；大权重文件强校验 SHA256。
+- **不默认下载**：启动、切页、安装都不会拉取模型；只有用户在设置页/换装页点击下载、或命令行 `--name` 才下载。下载到 `<模型目录>/<包名>/`，先写 `.part`，支持 HTTP Range 断点续传、进度回调与取消，完成后逐文件校验并原子改名。
+- `model_manager` 提供 `model_status_all()`（5 个包的状态/大小/缺失文件）、`download_model(key, ...)`、`outfit_model_key()` / `set_outfit_model()`（`outfitModel` / `JINGYING_OUTFIT_MODEL`，低/中档禁止切 SDXL）。
+
+### 15.4 换装引擎多模型（`app/engines/outfit.py`）
+
+- `sd15-inpaint`：`StableDiffusionInpaintPipeline`（fp16 variant，safetensors）；`realisticvision-inpaint`：单文件 safetensors 加载（非 variant）；`sdxl-inpaint`：`StableDiffusionXLInpaintPipeline` + `enable_model_cpu_offload()`（要求 CUDA 且显存 ≥ 7.5GB，作为实验性高质档）。
+- 可选 `lcm-lora-sdv1-5`：加载 `pytorch_lora_weights.safetensors` 并切换到 `LCMScheduler`，加速失败自动回退默认调度器。
+- 保持“仅限 AI 生成图”门禁、画笔/矩形蒙版重绘、蒙版外像素不变；默认换装模型可在设置页选择并持久化。
+
+### 15.5 应用内更新（`app/runtime/updater.py` + `scripts/updater/JingYingUpdater.cs`）
+
+- 设计目标：**无需重装、只下载变化文件、HTTPS 或本地离线均可、失败可回滚**。
+- 清单 schema=1：`version`、`notes`、`min_compatible_version`、`files[{path,size,sha256,url}]`、`delete[]`。安装根目录含 `file_manifest.json`（当前已装文件哈希）；发布端含 `latest.json` + `files/<相对路径>`。
+- 流程：
+  1. `check_for_update(source)`：读取 `https://.../latest.json` 或本地 `latest.json`/目录，比较版本号与最低兼容版本；
+  2. `plan_update(...)`：用当前 `file_manifest.json` 对目标清单，只列出新增/大小或 SHA256 变化的文件与待删除文件（增量计划）；
+  3. `download_update(...)`：仅下载变更文件到 `%LOCALAPPDATA%\JingYing\updates\v<ver>\files\`，校验大小与 SHA256，写入暂存 `update.json`（含 `changes` 列表）；源码模式下只下载/暂存，不覆盖源码；
+  4. `schedule_update_install(...)`：安装版退出时以参数调用 `_internal\tools\updater\JingYingUpdater.exe --source <staging\files> --target <安装根> --manifest <staging\update.json> --backup <backup> --pid <pid> --restart <JingYing.exe>`；
+  5. 更新器等待主进程退出 → 预检所有变更文件存在且大小/哈希匹配 → 备份 → 原子替换 → 删除废弃文件 → 写回本地 `file_manifest.json` → 重启应用；任一步失败按备份回滚并写日志 `%TEMP%\JingYingUpdate.log`。
+- 设置页可配置更新地址、立即检查、下载并安装（源码模式只下载预览）、勾选“启动后每 24 小时自动检查（仅安装版）”；启动后 2.5 秒延迟检查，不阻塞主界面。
+
+### 15.6 安装器（`scripts/installer/Installer.cs`）
+
+- 单文件安装器：C# WinForms 壳 + 内嵌 `7za.exe` + 末尾追加的 7z 载荷；footer 为 8 字节小端载荷长度 + 8 字节魔数 `JYPAYLD1`。
+- 仅含程序本体：打包时排除 `_internal\models\*`；模型由应用内按需下载。
+- 默认目标 `%LOCALAPPDATA%\Programs\JingYing`；当系统盘剩余空间不足 `RequiredBytes + 300MB` 时自动选择剩余空间最大的固定磁盘 `X:\Programs\JingYing`；静默参数 `/S --silent /D=目录 --dir=目录 --no-launch --no-shortcut --no-reg`。
+- 正常安装创建桌面/开始菜单快捷方式（`净影工作台.lnk`）、`uninstall.ps1`/`uninstall.cmd` 与 HKCU Uninstall 注册表项；不写 HKLM、不需要管理员权限。
+- 未签名：首次运行可能触发 SmartScreen“更多信息 → 仍要运行”，属于预期提示。

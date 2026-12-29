@@ -102,7 +102,7 @@
   - `app/ui/main_window.py`：左侧导航 10 模块 + 最近文件按钮 + QStackedWidget + 主题下拉；全局拖放分派（单文件→对应页，多文件/文件夹→批量页）；保留去水印测试属性；`closeEvent` 关闭所有页任务（含小组联动服务）
   - `app/main.py`（v0.5.0）：单实例锁前置检查 + QLocalServer 唤醒已有窗口 + `apply_saved_temp_dir()`
   - `app/cli.py`：命令行（image/video/info/convert/hd/split/doc/api）
-- 测试：`tests/`（旧 8 例 + `test_workbench.py` 10 例 + `test_workbench_gui.py` 6 例 + `test_v040.py` 8 例 + `test_v050.py` 13 例 + `test_v060.py` 5 例；v0.6.0 全量 `50 passed` 以实际运行记录为准）
+- 测试：`tests/`（旧 8 例 + `test_workbench.py` 10 例 + `test_workbench_gui.py` 6 例 + `test_v040.py` 8 例 + `test_v050.py` 13 例 + `test_v060.py` 5 例 + `test_v070.py` 10 例；v0.7.0 全量 `60 passed` 以实际运行记录为准）
 
 ## 实测记录（2026-12-28）
 
@@ -117,6 +117,7 @@
 - SD1.5 换装实测：RTX 4050 6GB，512px/8 步首次 26.9s（含加载，峰值 2221MB），已加载 512px/8 步 2.5s，768px/24 步 ~10–20s；合成图输出正常保存。
 - v0.5.0 实测（2026-12-28）：全量 pytest **45 passed, 5 warnings in 78.25s**（含新增批量失败/重试 GUI 测试）；快捷方式连续启动两次实测 first=2、after_second=2 进程、窗口=1（未新增进程）；诊断导出写入 `outputs/diagnostics/`；临时目录设置已实测写入并恢复；PyInstaller 未安装，打包未实际构建。
 - v0.6.0 实测（2026-12-28）：全量 pytest **50 passed, 5 warnings in 93.18s**（含新增 `test_v060.py` 5 例）；小组联动页 GUI 端到端通过（启动临时端口 → HTTP 加入/上传 → 调整成员分工 → 分配格式转换 → 自动处理完成 → 送入批量）；未做真机跨设备局域网实测（依赖 Windows 防火墙允许 Python 专用网络）。
+- v0.7.0 实测（2026-12-29）：全量 pytest **60 passed, 5 warnings in 299.87s**（旧 50 + `test_v070.py` 10）；PyInstaller 重建 `dist\JingYing`：7,163 文件 / 4.79 GB（`file_manifest.json`、`latest.json` 已生成，`_internal/models` 不存在）；安装包 `dist\净影工作台-0.7.0-安装包.exe` 1.89 GB；静默安装到 `J:\dev\test_install\JingYing` exit=0（约 311 s），安装后 7,166 文件 / 4.8 GB，无 `_internal\models`，含 updater/ffmpeg/ffprobe/卸载脚本，启动窗口标题「净影 · 桌面工作台」正常；更新器 C# 冒烟通过（成功替换+写回清单，缺文件预检失败且目标不变）。未实测：真实 HTTPS 更新端到端、真实数 GB 模型下载、GUI 手动安装/卸载点击流。坑：安装器 footer 魔数需 8 字节（`JYPAYLD1`），曾因 `JYPAYLOAD` 9 字符只写 8 字节导致「未包含有效载荷」，已修复并重建；`build_installer.ps1 -ReusePayload` 可复用已压缩载荷跳过 7z 压缩。
 
 ## 变更记录
 
@@ -127,3 +128,4 @@
 - 2026-12-28：v0.4.0：新增视频输出格式 M4V/FLV/WMV/MPG/TS 与 `doc_convert.py`（DOCX/TXT/MD/HTML/RTF 互转，接入 convert_file 与格式转换页）；新增 6 套主题（极简白/奶油杏/雾霭蓝/森屿绿/暮霞紫/静夜黑）与左下角主题切换、QSettings 记忆；新增 `api_settings.py`、`api_page.py`、`mcp_server.py`（stdio，8 工具）、CLI `api` 子命令、`docs/MCP_PLUGIN.md`、`mcp.json.example`；新增 `tests/test_v040.py` 8 例，GUI 测试更新为 7 页并加主题/API 页 1 例；原生截图验证六主题与深色各页。状态：功能已落地，在线图像类 AI（在线换装/云端超分）仍待接。
 - 2026-12-28：v0.5.0（离线优化，先不做在线）：新增批量任务队列/预设工作流与 `.jingying.json` 工程页；最近文件、全局拖放分派、各页打开输出位置；单实例前置锁 + 本地套接字唤醒；GIF 改按视频处理；模型状态/校验/按需下载（进度/取消）与设置诊断页；主题补齐表格/菜单/列表 QSS；打包脚本与 `docs/PACKAGING.md`；版本号统一 0.5.0；新增 `tests/test_v050.py` 13 例（含批量失败重试 GUI）。状态：功能已落地并测试，在线仍不做，安装包未实际构建。
 - 2026-12-28：v0.6.0：新增「小组联动」模块与同网络文件上传：`group.py`（会话存储/房间码/浏览器客户端页/HTTP 服务/自动任务执行/上传与路径安全/大小上限）、`group_page.py`（服务启停、局域网地址与房间码复制、成员与分工调整、上传任务表、分配任务、一键处理/取消/重试、手动完成、功能页打开、送入批量、打开上传目录）；主窗口导航更新为 10 页（索引 7 小组联动）；新增 `tests/test_v060.py` 5 例，既有 GUI 测试页索引同步；版本号统一 0.6.0；README/PROJECT/ARCHITECTURE 更新。状态：全量 50 passed，在线仍不做，安装包仍未构建，跨设备真机局域网待实测。
+- 2026-12-29：v0.7.0：显存档位（low≤4.5GB / mid 5–7.5GB / high≥8GB，覆盖 RTX 5060 桌面端、5060 Laptop、3050 Laptop 4/6GB；`JINGYING_GPU_PROFILE`/设置页可覆盖）、模型注册表扩展为 5 包（新增 `lcm-lora-sdv1-5`、`realisticvision-inpaint`、`sdxl-inpaint`，均不默认下载、断点续传/校验）、换装引擎多模型+LCM+SDXL offload+OOM 降档、安装版模型默认 `%LOCALAPPDATA%\JingYing\models`；重写设置页（档位/换装模型/模型目录/5 模型/更新/诊断）与换装页按需下载；新增 `app/runtime/updater.py`（HTTPS/本地清单、增量计划、暂存、回滚）与 C# `JingYingUpdater.exe`；新增自解压 C# 安装器（内嵌 7za、仅程序本体、默认目标与磁盘回退、快捷方式/卸载）；`build_windows.ps1` 移除模型并生成清单，`build_installer.ps1 -ReusePayload` 可复用载荷；版本号统一 0.7.0，新增 `tests/test_v070.py` 10 例；全量 60 passed，安装包已构建并静默安装/启动验证通过。坑：安装器 footer 魔数改 8 字节 `JYPAYLD1`。状态：离线轻量安装包与应用内更新框架已落地；在线 AI 仍不做；真实 HTTPS 更新与真实大模型下载待发版前实测。

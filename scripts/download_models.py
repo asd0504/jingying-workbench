@@ -1,9 +1,13 @@
-"""下载净影所需的模型权重并做 SHA256 校验。
+"""模型权重注册表与下载/校验脚本。
 
 用法：
     python scripts/download_models.py                      # 下载 LaMa（默认）
     python scripts/download_models.py --name sd15-inpaint  # 下载 SD1.5 Inpainting FP16
+    python scripts/download_models.py --name realisticvision-inpaint
     python scripts/download_models.py --check              # 仅校验本地模型
+    python scripts/download_models.py --list               # 列出全部模型包
+
+模型权重不随安装包分发，也不会在启动时自动下载；仅在用户主动点击或执行本脚本时下载。
 """
 
 from __future__ import annotations
@@ -11,7 +15,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import os
-import shutil
 import sys
 import urllib.request
 from pathlib import Path
@@ -53,6 +56,121 @@ SD15_INPAINT_FILES = [
     ("unet/diffusion_pytorch_model.fp16.safetensors", 1719154104, "24b788b4a777748377cc20364eea4ae113c8c42f4468c16bc8c02fdae5492af9"),
 ]
 
+# ---------- 可选模型包（按需由用户下载，不默认安装） ----------
+
+LCM_LORA_FILES = [
+    (
+        "pytorch_lora_weights.safetensors",
+        134621556,
+        "8f90d840e075ff588a58e22c6586e2ae9a6f7922996ee6649a7f01072333afe4",
+    ),
+]
+
+# RealisticVision V5.1 Inpainting（9 通道 UNet，使用非 fp16 后缀的 safetensors）
+RV_INPAINT_FILES = [
+    ("model_index.json", 579, ""),
+    ("scheduler/scheduler_config.json", 460, ""),
+    ("feature_extractor/preprocessor_config.json", 520, ""),
+    ("text_encoder/config.json", 612, ""),
+    (
+        "text_encoder/model.safetensors",
+        246144864,
+        "36e90da35726965bf4ab8d5e9f28cf3b91da1b2b357880eeeffe154c791a4728",
+    ),
+    ("tokenizer/merges.txt", 524619, ""),
+    ("tokenizer/special_tokens_map.json", 472, ""),
+    ("tokenizer/tokenizer_config.json", 737, ""),
+    ("tokenizer/vocab.json", 1059962, ""),
+    ("unet/config.json", 1547, ""),
+    (
+        "unet/diffusion_pytorch_model.safetensors",
+        1719154104,
+        "933f6f5ff322ca3cec10439452d3a2687ea16ac6489a6b6ebaa447c73aeab399",
+    ),
+    ("vae/config.json", 577, ""),
+    (
+        "vae/diffusion_pytorch_model.safetensors",
+        167335350,
+        "04d9c4ebc906838fd1f7d70dba8d7d12838c1ad67622aa5d0105783f53dca684",
+    ),
+]
+
+# SDXL Inpainting 0.1（仅 fp16 权重，约 6.9 GB，仅建议 ≥8GB 显存实验性使用）
+SDXL_INPAINT_FILES = [
+    ("model_index.json", 690, ""),
+    ("scheduler/scheduler_config.json", 479, ""),
+    ("text_encoder/config.json", 746, ""),
+    (
+        "text_encoder/model.fp16.safetensors",
+        246144867,
+        "fc83cf401d930147807e7c44021c164bcc5508c9d4cc0ff35f4e354685ca9cd0",
+    ),
+    ("text_encoder_2/config.json", 758, ""),
+    (
+        "text_encoder_2/model.fp16.safetensors",
+        1389382884,
+        "a8622bd41f8d359df484fdf9de091edb9337a2fd747f0a5c9c320a62e24d1fd3",
+    ),
+    ("tokenizer/merges.txt", 524619, ""),
+    ("tokenizer/special_tokens_map.json", 472, ""),
+    ("tokenizer/tokenizer_config.json", 737, ""),
+    ("tokenizer/vocab.json", 1059962, ""),
+    ("tokenizer_2/merges.txt", 524619, ""),
+    ("tokenizer_2/special_tokens_map.json", 460, ""),
+    ("tokenizer_2/tokenizer_config.json", 725, ""),
+    ("tokenizer_2/vocab.json", 1059962, ""),
+    ("unet/config.json", 1932, ""),
+    (
+        "unet/diffusion_pytorch_model.fp16.safetensors",
+        5135178560,
+        "6470840731e98cc16713ddf3ac7ee458c9fdbcb881a98c6727cd4a938f227d3f",
+    ),
+    ("vae/config.json", 659, ""),
+    (
+        "vae/diffusion_pytorch_model.fp16.safetensors",
+        167335338,
+        "4ad62825e5c8b31eefb77355ba6693785619bf7d669d9b1a6fd9f19dec6d65b3",
+    ),
+]
+
+# 可选模型包描述；供 model_manager / 设置页 / 下载脚本共用。
+OPTIONAL_MODELS = {
+    "lcm-lora-sdv1-5": {
+        "name": "LCM-LoRA 加速包",
+        "dirname": "lcm-lora-sdv1-5",
+        "category": "accelerator",
+        "repo": "latent-consistency/lcm-lora-sdv1-5",
+        "variant": None,
+        "min_tier": "low",
+        "files": LCM_LORA_FILES,
+        "note": "SD1.5 4–8 步加速 LoRA，低显存显卡推荐（模型卡与许可证见源仓库）",
+    },
+    "realisticvision-inpaint": {
+        "name": "RealisticVision V5.1 写实换装包",
+        "dirname": "realisticvision-inpaint",
+        "category": "outfit",
+        "repo": "Uminosachi/realisticVisionV51_v51VAE-inpainting",
+        "variant": None,
+        "min_tier": "mid",
+        "files": RV_INPAINT_FILES,
+        "note": "写实向 SD1.5 Inpainting（0.9B），中/高档可选（许可证见源仓库）",
+    },
+    "sdxl-inpaint": {
+        "name": "SDXL Inpainting 高质包（实验性）",
+        "dirname": "sdxl-inpaint",
+        "category": "outfit",
+        "repo": "diffusers/stable-diffusion-xl-1.0-inpainting-0.1",
+        "variant": "fp16",
+        "min_tier": "high",
+        "files": SDXL_INPAINT_FILES,
+        "note": "3B 模型，约 6.9 GB；仅 ≥8GB 显存可选，开启 CPU offload，速度较慢（OpenRAIL++-M）",
+    },
+}
+
+OUTFIT_MODEL_KEYS = ["sd15-inpaint", "realisticvision-inpaint", "sdxl-inpaint"]
+CORE_MODEL_KEYS = ["lama", "sd15-inpaint"]
+ALL_MODEL_KEYS = ["lama", "sd15-inpaint", "lcm-lora-sdv1-5", "realisticvision-inpaint", "sdxl-inpaint"]
+
 
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
@@ -65,7 +183,107 @@ def sha256_file(path: Path) -> str:
 def verify(path: Path, spec: dict) -> bool:
     if not path.exists() or path.stat().st_size != spec["size"]:
         return False
-    return sha256_file(path) == spec["sha256"]
+    sha = spec.get("sha256") or ""
+    if not sha:
+        return True
+    return sha256_file(path) == sha
+
+
+def hf_urls(repo: str, rel_path: str) -> list[str]:
+    from urllib.parse import quote
+
+    q = quote(rel_path, safe="/")
+    return [
+        f"https://hf-mirror.com/{repo}/resolve/main/{q}",
+        f"https://huggingface.co/{repo}/resolve/main/{q}",
+    ]
+
+
+def sd15_urls(rel_path: str) -> list[str]:
+    from urllib.parse import quote
+
+    return [
+        _SD15_BASE_URLS[0].format(repo=_SD15_REPO, path=quote(rel_path, safe="")),
+        _SD15_BASE_URLS[1].format(path=rel_path),
+    ]
+
+
+def urls_for_model(key: str, rel_path: str) -> list[str]:
+    if key == "lama":
+        return list(MODELS["lama"]["urls"])
+    if key == "sd15-inpaint":
+        return sd15_urls(rel_path)
+    if key in OPTIONAL_MODELS:
+        return hf_urls(OPTIONAL_MODELS[key]["repo"], rel_path)
+    raise ValueError(f"未知模型：{key}")
+
+
+def model_files(key: str) -> list[tuple[str, int, str]]:
+    """返回 [(相对路径, 字节数, SHA256 或空串)]。"""
+    if key == "lama":
+        spec = MODELS["lama"]
+        return [(spec["filename"], spec["size"], spec["sha256"])]
+    if key == "sd15-inpaint":
+        return list(SD15_INPAINT_FILES)
+    if key in OPTIONAL_MODELS:
+        return list(OPTIONAL_MODELS[key]["files"])
+    raise ValueError(f"未知模型：{key}")
+
+
+def model_size(key: str) -> int:
+    return sum(size for _, size, _ in model_files(key))
+
+
+def model_info(key: str) -> dict:
+    """统一的模型元数据（供状态检查/设置页使用）。"""
+    if key == "lama":
+        spec = MODELS["lama"]
+        return {
+            "key": "lama",
+            "name": "LaMa 去水印模型",
+            "layout": "file",
+            "filename": spec["filename"],
+            "dirname": "",
+            "category": "watermark",
+            "optional": False,
+            "min_tier": "low",
+            "variant": None,
+            "size": spec["size"],
+            "file_count": 1,
+            "note": spec.get("note", ""),
+        }
+    if key == "sd15-inpaint":
+        return {
+            "key": "sd15-inpaint",
+            "name": "SD1.5 Inpainting（AI 换装）",
+            "layout": "dir",
+            "filename": "",
+            "dirname": "sd15-inpaint",
+            "category": "outfit",
+            "optional": False,
+            "min_tier": "low",
+            "variant": "fp16",
+            "size": model_size("sd15-inpaint"),
+            "file_count": len(SD15_INPAINT_FILES),
+            "note": "默认换装底座：FP16，13 个文件，约 2.0 GB",
+        }
+    if key in OPTIONAL_MODELS:
+        meta = OPTIONAL_MODELS[key]
+        return {
+            "key": key,
+            "name": meta["name"],
+            "layout": "dir",
+            "filename": "",
+            "dirname": meta["dirname"],
+            "category": meta["category"],
+            "optional": True,
+            "min_tier": meta["min_tier"],
+            "variant": meta.get("variant"),
+            "size": model_size(key),
+            "file_count": len(meta["files"]),
+            "note": meta.get("note", ""),
+        }
+    raise ValueError(f"未知模型：{key}")
 
 
 def download(
@@ -76,42 +294,72 @@ def download(
     progress_cb=None,
     cancel_event=None,
 ) -> None:
-    """下载单个文件到 dest；支持进度回调 progress_cb(done_bytes, total_bytes) 与取消。"""
+    """下载单个文件到 dest；支持 .part 断点续传、进度回调与取消。"""
     part = dest.with_suffix(dest.suffix + ".part")
-    part.unlink(missing_ok=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "JingYing-model-downloader/1.0"})
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    existing = part.stat().st_size if part.exists() else 0
+    if existing > expected_size > 0:
+        part.unlink(missing_ok=True)
+        existing = 0
+    headers = {"User-Agent": "JingYing-model-downloader/1.0"}
+    if existing > 0:
+        headers["Range"] = f"bytes={existing}-"
+    req = urllib.request.Request(url, headers=headers)
+    cancelled = False
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp, open(part, "wb") as f:
-            total = int(resp.headers.get("Content-Length") or expected_size)
-            done = 0
-            last_pct = -1
-            while True:
-                if cancel_event is not None and cancel_event.is_set():
-                    raise RuntimeError("下载已取消")
-                chunk = resp.read(1024 * 1024)
-                if not chunk:
-                    break
-                f.write(chunk)
-                done += len(chunk)
-                if progress_cb is not None:
-                    progress_cb(done, total)
-                pct = int(done * 100 / max(1, total))
-                if progress_cb is None and (pct >= last_pct + 5 or done == total):
-                    last_pct = pct
-                    print(f"\r下载中 {done / 1024**2:.1f}/{total / 1024**2:.1f} MB（{pct}%）", end="", flush=True)
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            code = getattr(resp, "status", None) or resp.getcode()
+            if existing > 0 and code != 206:
+                # 服务端不支持 Range：从头写入
+                existing = 0
+            total = (
+                int(resp.headers.get("Content-Length") or 0) + existing
+                if code == 206
+                else int(resp.headers.get("Content-Length") or expected_size)
+            )
+            total = total or expected_size
+            mode = "ab" if existing > 0 else "wb"
+            with open(part, mode) as f:
+                done = existing
+                last_pct = -1
+                while True:
+                    if cancel_event is not None and cancel_event.is_set():
+                        cancelled = True
+                        raise RuntimeError("下载已取消")
+                    chunk = resp.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    done += len(chunk)
+                    if progress_cb is not None:
+                        progress_cb(done, total)
+                    pct = int(done * 100 / max(1, total))
+                    if progress_cb is None and (pct >= last_pct + 5 or done >= total):
+                        last_pct = pct
+                        print(f"\r下载中 {done / 1024**2:.1f}/{total / 1024**2:.1f} MB（{pct}%）", end="", flush=True)
         if progress_cb is None:
             print()
         if cancel_event is not None and cancel_event.is_set():
+            cancelled = True
             raise RuntimeError("下载已取消")
-        if part.stat().st_size != expected_size:
-            raise RuntimeError(f"文件大小不符：{part.stat().st_size} != {expected_size}")
+        if expected_size > 0 and part.stat().st_size != expected_size:
+            part.unlink(missing_ok=True)
+            raise RuntimeError(f"文件大小不符：{part.stat().st_size if part.exists() else file_size_safe(dest)} != {expected_size}")
         os.replace(part, dest)
     except BaseException:
-        try:
-            part.unlink(missing_ok=True)
-        except OSError:
-            pass
+        if not cancelled:
+            try:
+                part.unlink(missing_ok=True)
+            except OSError:
+                pass
         raise
+
+
+def file_size_safe(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return -1
 
 
 def _download_one(
@@ -145,7 +393,10 @@ def _download_one(
             if cancel_event is not None and cancel_event.is_set():
                 raise RuntimeError("下载已取消")
             if verify(dest, spec):
-                print(f"完成：{dest}\nSHA256：{sha256}", flush=True)
+                if sha256:
+                    print(f"完成：{dest}\nSHA256：{sha256}", flush=True)
+                else:
+                    print(f"完成：{dest}（已校验大小）", flush=True)
                 return True
             errors.append(f"{url} -> SHA256 校验失败")
         except Exception as exc:  # noqa: BLE001
@@ -157,24 +408,22 @@ def _download_one(
     return False
 
 
-def sd15_urls(rel_path: str) -> list[str]:
-    from urllib.parse import quote
-
-    return [
-        _SD15_BASE_URLS[0].format(repo=_SD15_REPO, path=quote(rel_path, safe="")),
-        _SD15_BASE_URLS[1].format(path=rel_path),
-    ]
-
-
-def _download_sd15_inpaint(target_dir: Path, *, force: bool, check_only: bool, progress_cb=None, cancel_event=None) -> int:
-    model_dir = target_dir / "sd15-inpaint"
-    total_all = sum(s for _, s, _ in SD15_INPAINT_FILES)
-    print(f"目标目录：{model_dir}\n总大小约 {total_all / 1024**3:.2f} GB")
+def _download_dir_model(
+    key: str,
+    target_root: Path,
+    *,
+    force: bool,
+    check_only: bool,
+    progress_cb=None,
+    cancel_event=None,
+) -> bool:
+    files = model_files(key)
+    total_all = sum(s for _, s, _ in files)
     ok_all = True
     offset = 0
-    for rel, size, sha in SD15_INPAINT_FILES:
-        dest = model_dir / rel
-        urls = sd15_urls(rel)
+    for rel, size, sha in files:
+        dest = target_root / rel
+        urls = urls_for_model(key, rel)
         if cancel_event is not None and cancel_event.is_set():
             raise RuntimeError("下载已取消")
 
@@ -184,36 +433,67 @@ def _download_sd15_inpaint(target_dir: Path, *, force: bool, check_only: bool, p
             frac = min(1.0, max(0.0, done_bytes / max(1, total_bytes)))
             progress_cb(int(_offset + frac * _size), total_all, _rel)
 
-        try:
-            ok = _download_one(
-                dest, size, sha, urls, force=force, check_only=check_only,
-                progress_cb=on_progress, cancel_event=cancel_event,
-            )
-        except RuntimeError:
-            raise
+        ok = _download_one(
+            dest,
+            size,
+            sha,
+            urls,
+            force=force,
+            check_only=check_only,
+            progress_cb=on_progress,
+            cancel_event=cancel_event,
+        )
         if not ok:
             ok_all = False
+            if check_only:
+                break
         offset += size
-    return 0 if ok_all else 1
+    return ok_all
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="下载净影模型权重")
-    parser.add_argument("--name", default="lama", choices=["lama", "sd15-inpaint"])
-    parser.add_argument("--dir", default=os.environ.get("JINGYING_MODEL_DIR", str(PROJECT_ROOT / "models")))
+    parser = argparse.ArgumentParser(description="下载净影模型权重（按需手动下载，不随安装包分发）")
+    parser.add_argument("--name", default="lama", choices=ALL_MODEL_KEYS)
+    parser.add_argument("--dir", default=os.environ.get("JINGYING_MODEL_DIR", ""))
     parser.add_argument("--check", action="store_true", help="只校验不下载")
     parser.add_argument("--force", action="store_true", help="即使已存在也重新下载")
+    parser.add_argument("--list", action="store_true", help="列出全部模型包")
     args = parser.parse_args()
 
-    target_dir = Path(args.dir)
-    if args.name == "sd15-inpaint":
-        return _download_sd15_inpaint(target_dir, force=args.force, check_only=args.check)
+    if args.list:
+        for key in ALL_MODEL_KEYS:
+            info = model_info(key)
+            print(f"{key:26s} {info['size'] / 1024**3:5.2f} GB  [{info['category']}] {info['name']} — {info['note']}")
+        return 0
 
-    spec = MODELS[args.name]
+    if args.dir:
+        target_dir = Path(args.dir)
+    else:
+        from app.runtime.paths import models_dir
+
+        target_dir = models_dir()
     target_dir.mkdir(parents=True, exist_ok=True)
-    dest = target_dir / spec["filename"]
-    return 0 if _download_one(dest, spec["size"], spec["sha256"], spec["urls"], force=args.force, check_only=args.check) else 1
+
+    if key_is_file_model(args.name):
+        spec = MODELS[args.name]
+        dest = target_dir / spec["filename"]
+        ok = _download_one(
+            dest, spec["size"], spec["sha256"], spec["urls"], force=args.force, check_only=args.check
+        )
+        return 0 if ok else 1
+
+    info = model_info(args.name)
+    return 0 if _download_dir_model(
+        args.name, target_dir / info["dirname"], force=args.force, check_only=args.check
+    ) else 1
+
+
+def key_is_file_model(key: str) -> bool:
+    return key == "lama"
 
 
 if __name__ == "__main__":
+    # 让 `python scripts/download_models.py` 与 `python -m scripts.download_models` 都能导入 app
+    if str(PROJECT_ROOT) not in sys.path:
+        sys.path.insert(0, str(PROJECT_ROOT))
     raise SystemExit(main())

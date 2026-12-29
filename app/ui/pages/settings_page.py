@@ -1,4 +1,4 @@
-"""设置与模型页：模型权重状态 / 按需下载 / 临时目录 / 运行诊断导出。"""
+"""设置与模型页：显卡档位 / 按需模型下载 / 模型目录 / 临时目录 / 诊断 / 应用内更新。"""
 
 from __future__ import annotations
 
@@ -7,18 +7,22 @@ import platform
 import shutil
 import sys
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt
+from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
+    QComboBox,
     QFileDialog,
-    QFormLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
@@ -26,11 +30,13 @@ from PySide6.QtWidgets import (
 from app.engines.model_manager import (
     download_model,
     format_gb,
-    lama_path,
+    model_path,
     model_status_all,
     models_dir,
-    sd15_dir,
+    outfit_model_key,
+    set_outfit_model,
 )
+from app.runtime.paths import PROJECT_ROOT, local_appdata_dir, set_saved_model_dir
 from app.ui.pages.shared import (
     BaseTaskPage,
     MainCard,
@@ -39,10 +45,45 @@ from app.ui.pages.shared import (
     open_in_explorer,
     section_label,
 )
-from app.ui.prefs import APP, ORG, SETTINGS_KEY_TEMP, apply_saved_temp_dir
+from app.ui.prefs import APP, ORG, SETTINGS_KEY_TEMP
 from app.ui.recent import recent_files
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+MODEL_BLOCKS = [
+    (
+        "lama",
+        "LaMa 去水印模型",
+        "图片 / 视频去水印（局部补全），约 197 MB。必装基础模型，不会自动下载。",
+        "去水印",
+    ),
+    (
+        "sd15-inpaint",
+        "SD1.5 Inpainting（AI 换装默认底座）",
+        "仅用于 AI 生成图的服装局部重绘，FP16 共 13 个文件，约 2.0 GB。",
+        "AI 换装",
+    ),
+    (
+        "lcm-lora-sdv1-5",
+        "LCM-LoRA 加速包（可选）",
+        "安装后 SD1.5 / RealisticVision 换装自动启用 4–8 步加速，约 128 MB；低显存档推荐。",
+        "低显存加速",
+    ),
+    (
+        "realisticvision-inpaint",
+        "RealisticVision V5.1 写实换装包（可选）",
+        "写实向 SD1.5 Inpainting，约 2.0 GB；中/高档可选，在设置页切换为换装模型。",
+        "写实换装",
+    ),
+    (
+        "sdxl-inpaint",
+        "SDXL Inpainting 高质包（可选，实验性）",
+        "约 6.9 GB；仅 ≥8GB 显存（如 RTX 5060 桌面端/5060 Laptop）可用，开启 CPU offload，速度较慢。",
+        "高质换装",
+    ),
+]
+
+UPDATER_SETTINGS_KEY_URL = "updateManifestUrl"
+UPDATER_SETTINGS_KEY_AUTO = "updateAutoCheck"
+UPDATER_SETTINGS_KEY_LAST = "updateLastCheck"
 
 
 class SettingsPage(BaseTaskPage):
@@ -52,9 +93,16 @@ class SettingsPage(BaseTaskPage):
         self._status_labels: dict[str, QLabel] = {}
         self._path_labels: dict[str, QLabel] = {}
         self._action_buttons: list[QPushButton] = []
+        self._update_result: dict | None = None
         self._build_ui()
         self.refresh_model_status(deep=False)
+        self._refresh_profile_section()
+        self._refresh_outfit_selector()
+        self._refresh_update_controls()
+        if getattr(sys, "frozen", False):
+            QTimer.singleShot(2500, self.maybe_auto_check)
 
+    # ---------------- UI ----------------
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(22, 16, 22, 16)
@@ -62,7 +110,7 @@ class SettingsPage(BaseTaskPage):
         outer.addWidget(
             header_block(
                 "设置与模型",
-                "管理本地模型权重（按需下载 / SHA256 校验）、临时目录与运行诊断；全部离线完成，不上传任何文件。",
+                "管理显卡档位、按需下载本地模型（不默认下载）、模型目录、临时目录、运行诊断与应用内更新；素材与模型处理均在本机完成。",
             )[0]
         )
 
@@ -70,36 +118,100 @@ class SettingsPage(BaseTaskPage):
         body.setSpacing(14)
         outer.addLayout(body, 1)
 
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         left = MainCard()
-        body.addWidget(left, 1)
-        left.body.addWidget(section_label("模型权重"))
+        scroll.setWidget(left)
+        body.addWidget(scroll, 1)
+
+        # 显卡档位与换装模型选择
+        left.body.addWidget(section_label("显卡档位与换装模型"))
+        self.gpu_profile_label = QLabel("")
+        self.gpu_profile_label.setObjectName("infoLabel")
+        self.gpu_profile_label.setWordWrap(True)
+        self.gpu_profile_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        left.body.addWidget(self.gpu_profile_label)
+
+        prof_row = QHBoxLayout()
+        prof_row.setSpacing(8)
+        prof_row.addWidget(QLabel("档位覆盖"))
+        self.gpu_profile_combo = QComboBox()
+        self.gpu_profile_combo.setToolTip("默认按实际显存自动分档；也可手动覆盖（OOM 时引擎仍会自动降分辨率）")
+        for label, value in [
+            ("自动（按显卡检测）", "auto"),
+            ("低档（≤ 4.5 GB）", "low"),
+            ("中档（5–7.5 GB）", "mid"),
+            ("高档（≥ 8 GB）", "high"),
+        ]:
+            self.gpu_profile_combo.addItem(label, value)
+        self.gpu_profile_combo.currentIndexChanged.connect(self._on_profile_changed)
+        prof_row.addWidget(self.gpu_profile_combo, 1)
+        left.body.addLayout(prof_row)
+
+        outfit_row = QHBoxLayout()
+        outfit_row.setSpacing(8)
+        outfit_row.addWidget(QLabel("AI 换装模型"))
+        self.outfit_combo = QComboBox()
+        self.outfit_combo.setToolTip("切换前需要先下载对应模型包；只记录选择，不会自动下载")
+        for label, value in [
+            ("SD1.5 Inpainting（默认，约 2.0 GB）", "sd15-inpaint"),
+            ("RealisticVision V5.1 写实（约 2.0 GB）", "realisticvision-inpaint"),
+            ("SDXL Inpainting 高质（约 6.9 GB，仅 ≥8GB 显存）", "sdxl-inpaint"),
+        ]:
+            self.outfit_combo.addItem(label, value)
+        self.outfit_combo.currentIndexChanged.connect(self._on_outfit_changed)
+        outfit_row.addWidget(self.outfit_combo, 1)
+        left.body.addLayout(outfit_row)
+        self.outfit_hint = QLabel("")
+        self.outfit_hint.setObjectName("hintLabel")
+        self.outfit_hint.setWordWrap(True)
+        left.body.addWidget(self.outfit_hint)
+        left.body.addWidget(self._divider())
+
+        # 模型权重
+        left.body.addWidget(section_label("模型权重（按需下载，不随安装包分发）"))
         self.model_hint = QLabel(
-            "「校验 / 修复」会校验已有文件的 SHA256，缺失或损坏的自动从镜像下载补齐；"
-            "已通过校验的文件不会重复下载。模型权重存于本机，仅首次使用对应功能时需要。"
+            "模型不会在安装或启动时自动下载：由你在下方按需选择并点击下载。"
+            "「校验 / 修复」会校验本地文件（有 SHA256 的做强校验），缺失或损坏的自动补齐；"
+            "已通过校验的文件不会重复下载。"
         )
         self.model_hint.setObjectName("hintLabel")
         self.model_hint.setWordWrap(True)
         left.body.addWidget(self.model_hint)
 
-        self._add_model_block(
-            left,
-            key="lama",
-            title="LaMa 去水印模型",
-            desc="图片 / 视频去水印（局部补全），约 197 MB。",
-            required_by="去水印",
+        dir_row = QHBoxLayout()
+        dir_row.setSpacing(8)
+        dir_row.addWidget(QLabel("模型目录"))
+        self.model_dir_edit = QLineEdit(str(models_dir()))
+        self.model_dir_edit.setToolTip(
+            "冻结版默认 %LOCALAPPDATA%\\JingYing\\models；可改到空间充足的磁盘（如 J:\\JingYing\\models）。"
+            "应用内更新不会触碰模型目录。"
         )
-        self._add_model_block(
-            left,
-            key="sd15-inpaint",
-            title="SD1.5 Inpainting（AI 换装）",
-            desc="仅用于 AI 生成图的服装局部重绘，FP16 共 13 个文件，约 2.0 GB。",
-            required_by="AI 换装",
+        self.temp_pick_btn = None  # placeholder, overwritten below
+        self.model_dir_pick_btn = QPushButton("选择…")
+        self.model_dir_pick_btn.clicked.connect(self._pick_model_dir)
+        self.model_dir_save_btn = QPushButton("保存")
+        self.model_dir_save_btn.clicked.connect(self._on_save_model_dir)
+        dir_row.addWidget(self.model_dir_edit, 1)
+        dir_row.addWidget(self.model_dir_pick_btn)
+        dir_row.addWidget(self.model_dir_save_btn)
+        left.body.addLayout(dir_row)
+        dir_hint = QLabel(
+            f"默认目录：{local_appdata_dir() / 'models'}（安装版）；源码运行默认：{PROJECT_ROOT / 'models'}。"
+            "更换目录后需重新下载或把已有模型文件放入该目录。"
         )
+        dir_hint.setObjectName("hintLabel")
+        dir_hint.setWordWrap(True)
+        left.body.addWidget(dir_hint)
+
+        for key, title, desc, required_by in MODEL_BLOCKS:
+            self._add_model_block(left, key=key, title=title, desc=desc, required_by=required_by)
         left.body.addStretch(1)
 
+        # 右侧栏
         side = SideCard(width=390)
         body.addWidget(side)
-
         side.body.addWidget(section_label("运行环境"))
         self.env_label = QLabel("")
         self.env_label.setObjectName("infoLabel")
@@ -128,6 +240,39 @@ class SettingsPage(BaseTaskPage):
         side.body.addWidget(temp_hint)
 
         side.body.addSpacing(4)
+        side.body.addWidget(section_label("软件更新"))
+        self.update_url_edit = QLineEdit(self._saved_update_url())
+        self.update_url_edit.setPlaceholderText("https://…/latest.json 或本地 latest.json 路径")
+        self.update_url_edit.setToolTip(
+            "通用方案：可配置任意 HTTPS 更新清单，或本机/内网共享的 latest.json（离线清单）。"
+        )
+        side.body.addWidget(self.update_url_edit)
+        upd_row = QHBoxLayout()
+        upd_row.setSpacing(8)
+        self.update_save_btn = QPushButton("保存地址")
+        self.update_save_btn.clicked.connect(self._on_save_update_url)
+        self.update_check_btn = QPushButton("检查更新")
+        self.update_check_btn.setObjectName("primaryBtn")
+        self.update_check_btn.clicked.connect(lambda: self._on_check_update(False))
+        upd_row.addWidget(self.update_save_btn)
+        upd_row.addWidget(self.update_check_btn)
+        side.body.addLayout(upd_row)
+        self.update_auto_check = QCheckBox("启动后每 24 小时自动检查更新（仅安装版）")
+        self.update_auto_check.setChecked(self._saved_update_auto())
+        self.update_auto_check.toggled.connect(self._on_update_auto_toggled)
+        side.body.addWidget(self.update_auto_check)
+        self.update_status_label = QLabel("尚未检查更新。更新只替换程序文件，不会改动模型目录与 outputs。")
+        self.update_status_label.setObjectName("hintLabel")
+        self.update_status_label.setWordWrap(True)
+        self.update_status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        side.body.addWidget(self.update_status_label)
+        self.update_install_btn = QPushButton("下载并安装更新")
+        self.update_install_btn.setObjectName("secondaryBtn")
+        self.update_install_btn.setEnabled(False)
+        self.update_install_btn.clicked.connect(self._on_install_update)
+        side.body.addWidget(self.update_install_btn)
+
+        side.body.addSpacing(4)
         side.body.addWidget(section_label("诊断与日志"))
         diag_row = QHBoxLayout()
         diag_row.setSpacing(8)
@@ -139,7 +284,7 @@ class SettingsPage(BaseTaskPage):
         diag_row.addWidget(self.diag_btn)
         diag_row.addWidget(self.open_diag_dir_btn)
         side.body.addLayout(diag_row)
-        self.diag_label = QLabel("导出的文本包含版本、系统、GPU、FFmpeg、模型状态、磁盘空间与最近文件，便于排查问题。")
+        self.diag_label = QLabel("导出的文本包含版本、系统、GPU 档位、FFmpeg、模型状态、磁盘空间、更新配置与最近文件。")
         self.diag_label.setObjectName("hintLabel")
         self.diag_label.setWordWrap(True)
         self.diag_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -149,11 +294,21 @@ class SettingsPage(BaseTaskPage):
         self.progress_bar = self.make_progress_bar()
         side.body.addWidget(self.progress_bar)
         side.body.addLayout(self.make_status_area())
-        self._set_status("可随时校验或补齐本地模型，不会修改你的素材文件。")
+        self._set_status("模型由你按需下载；不会自动安装大型权重。")
         side.body.addStretch(1)
 
         self._action_buttons.extend(
-            [self.diag_btn, self.open_diag_dir_btn, self.temp_pick_btn, self.temp_save_btn]
+            [
+                self.diag_btn,
+                self.open_diag_dir_btn,
+                self.temp_pick_btn,
+                self.temp_save_btn,
+                self.model_dir_pick_btn,
+                self.model_dir_save_btn,
+                self.update_save_btn,
+                self.update_check_btn,
+                self.update_install_btn,
+            ]
         )
 
     def _add_model_block(self, parent_layout, *, key: str, title: str, desc: str, required_by: str) -> None:
@@ -176,9 +331,9 @@ class SettingsPage(BaseTaskPage):
         path_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
-        check_btn = QPushButton("校验 / 修复")
+        check_btn = QPushButton("下载 / 校验")
         check_btn.setObjectName("primaryBtn")
-        check_btn.setToolTip(f"校验 SHA256，缺失或损坏时自动下载（{required_by}需要）")
+        check_btn.setToolTip(f"按需下载并校验文件（{required_by}需要）；已通过校验的文件会跳过")
         check_btn.clicked.connect(lambda checked=False, k=key: self._run_model_job(k, force=False))
         redownload_btn = QPushButton("删除后重新下载")
         redownload_btn.setToolTip("忽略本地已有文件，重新下载并覆盖该模型")
@@ -210,51 +365,182 @@ class SettingsPage(BaseTaskPage):
     def controls_for_busy(self) -> list:
         return list(self._action_buttons)
 
+    # ---------------- 设置项读写 ----------------
     def current_temp_dir(self) -> str:
         return os.environ.get("TMP") or tempfile.gettempdir()
+
+    def _saved_update_url(self) -> str:
+        env = os.environ.get("JINGYING_UPDATE_URL", "").strip()
+        if env:
+            return env
+        return str(QSettings(ORG, APP).value(UPDATER_SETTINGS_KEY_URL, "") or "").strip()
+
+    def _saved_update_auto(self) -> bool:
+        val = QSettings(ORG, APP).value(UPDATER_SETTINGS_KEY_AUTO, False)
+        return str(val).strip().lower() in ("1", "true", "yes", "on")
+
+    def update_source(self) -> str:
+        return self.update_url_edit.text().strip() or os.environ.get("JINGYING_UPDATE_URL", "").strip()
+
+    # ---------------- 显卡档位 / 换装模型 ----------------
+    def _refresh_profile_section(self) -> None:
+        from app.runtime.gpu_profile import active_profile
+
+        p = active_profile()
+        lines = [
+            f"当前设备：{p['name']} · {p['vram_gb']:.1f} GB" + ("（CUDA）" if p["cuda"] else "（CPU）"),
+            f"生效档位：{p['tier_label']}档（{p['tier_range']}） · LaMa 长边 {p['lama_max_side']} · 换装 {p['outfit_max_side']}px / {p['outfit_steps']} 步",
+            "说明：" + "；".join(p["notes"]),
+        ]
+        rec = "、".join(p["recommended_models"])
+        lines.append(f"推荐模型包：{rec}")
+        if not p.get("supports_sdxl"):
+            lines.append("SDXL 高质包：当前设备不满足（需要 CUDA 且 ≥8GB 显存），不建议下载。")
+        self.gpu_profile_label.setText("\n".join(lines))
+        idx = self.gpu_profile_combo.findData(p.get("override", "auto"))
+        if idx >= 0:
+            self.gpu_profile_combo.blockSignals(True)
+            self.gpu_profile_combo.setCurrentIndex(idx)
+            self.gpu_profile_combo.blockSignals(False)
+
+    def _on_profile_changed(self, index: int) -> None:
+        value = self.gpu_profile_combo.itemData(index) or "auto"
+        from app.runtime.gpu_profile import refresh_lama_profile, set_profile_override
+
+        set_profile_override(value)
+        refresh_lama_profile()
+        self._refresh_profile_section()
+        self.refresh_model_status(deep=False)
+        self._refresh_outfit_selector()
+        try:
+            self.outfit_page_defaults_changed()
+        except Exception:  # noqa: BLE001
+            pass
+        self._set_status("显卡档位已更新，下次推理立即生效（已加载的换装模型会自动按新档位重载）。")
+
+    def outfit_page_defaults_changed(self) -> None:
+        """通知 AI 换装页刷新默认步数/状态（若主窗口存在）。"""
+        win = self.window()
+        page = getattr(win, "outfit_page", None)
+        if page is not None and hasattr(page, "on_page_shown"):
+            page._apply_profile_defaults()  # noqa: SLF001
+            page._refresh_model_status()  # noqa: SLF001
+
+    def _refresh_outfit_selector(self) -> None:
+        key = outfit_model_key()
+        idx = self.outfit_combo.findData(key)
+        if idx >= 0:
+            self.outfit_combo.blockSignals(True)
+            self.outfit_combo.setCurrentIndex(idx)
+            self.outfit_combo.blockSignals(False)
+        statuses = {s["key"]: s for s in model_status_all(deep=False)}
+        st = statuses.get(key, {})
+        if st.get("ok"):
+            self.outfit_hint.setText(f"当前换装模型：{st.get('name', key)}（已就绪）。")
+        else:
+            self.outfit_hint.setText(
+                f"当前换装模型：{st.get('name', key)}（未下载）。可在下方对应模型块点击「下载 / 校验」；不会自动下载。"
+            )
+
+    def _on_outfit_changed(self, index: int) -> None:
+        key = self.outfit_combo.itemData(index) or "sd15-inpaint"
+        if key == outfit_model_key():
+            return
+        if key == "sdxl-inpaint":
+            from app.runtime.gpu_profile import active_profile
+
+            if not active_profile().get("supports_sdxl"):
+                QMessageBox.warning(
+                    self,
+                    "显存不足",
+                    "SDXL Inpainting 需要 CUDA 且显存 ≥ 8GB；当前显卡档位不满足，已保持原模型。",
+                )
+                self._refresh_outfit_selector()
+                return
+        set_outfit_model(key)
+        self._refresh_outfit_selector()
+        self.refresh_model_status(deep=False)
+        self.outfit_page_defaults_changed()
+        self._set_status("换装模型已切换；若尚未下载对应模型包，请先点击「下载 / 校验」。")
+
+    # ---------------- 模型目录 / 模型状态 ----------------
+    def set_model_dir(self, path: str | os.PathLike[str]) -> str:
+        p = Path(path).expanduser()
+        p.mkdir(parents=True, exist_ok=True)
+        resolved = str(p.resolve())
+        os.environ["JINGYING_MODEL_DIR"] = resolved
+        set_saved_model_dir(resolved)
+        self.model_dir_edit.setText(resolved)
+        self.refresh_model_status(deep=False)
+        return resolved
+
+    def _pick_model_dir(self) -> None:
+        folder = QFileDialog.getExistingDirectory(
+            self, "选择模型目录", self.model_dir_edit.text().strip() or str(models_dir())
+        )
+        if folder:
+            self.model_dir_edit.setText(folder)
+
+    def _on_save_model_dir(self) -> None:
+        path = self.model_dir_edit.text().strip()
+        if not path:
+            self._set_status("模型目录不能为空。")
+            return
+        try:
+            saved = self.set_model_dir(path)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "模型目录不可用", str(exc))
+            return
+        self._set_status(f"模型目录已保存：{saved}（更新不会触碰该目录）")
 
     def _refresh_env_label(self) -> None:
         from app import __version__
 
         try:
-            from app.runtime.device import device_summary
             from app.runtime.ffmpeg import find_ffmpeg
+            from app.runtime.gpu_profile import profile_summary
 
-            device = device_summary()
+            summary = profile_summary()
             ffmpeg_path = find_ffmpeg()
         except Exception as exc:  # noqa: BLE001
-            device = f"探测失败：{exc}"
+            summary = f"探测失败：{exc}"
             ffmpeg_path = "未找到"
         self.env_label.setText(
             f"净影工作台 v{__version__}\n"
             f"Python {sys.version.split()[0]} · {platform.system()} {platform.release()}\n"
-            f"{device}\n"
+            f"{summary}\n"
             f"FFmpeg：{ffmpeg_path}\n"
-            f"模型目录：{models_dir()}"
+            f"模型目录：{models_dir()}\n"
+            f"当前换装模型：{outfit_model_key()}"
         )
 
     def refresh_model_status(self, deep: bool = False) -> list[dict]:
         statuses = model_status_all(deep=deep)
         by_key = {s["key"]: s for s in statuses}
+        active_outfit = outfit_model_key()
         for key, status in by_key.items():
             lbl = self._status_labels.get(key)
             path_lbl = self._path_labels.get(key)
             if lbl is not None:
                 if status["ok"]:
                     mark = "✓ 已就绪"
+                elif status.get("optional") and key != active_outfit:
+                    mark = "○ 未安装（可选，按需下载）"
                 else:
                     mark = "✗ 需要处理"
                 lbl.setText(f"{mark} · {status['detail']}")
             if path_lbl is not None:
                 size_text = f"完整大小约 {format_gb(status['size'])}"
-                path_lbl.setText(f"{size_text} · 路径：{status['path']}")
+                extra = " · 当前换装底座" if key == active_outfit else ""
+                path_lbl.setText(f"{size_text}{extra} · 路径：{status['path']}")
         self._refresh_env_label()
+        self._refresh_outfit_selector()
         return statuses
 
     def _open_model_location(self, key: str) -> None:
-        p = lama_path() if key == "lama" else sd15_dir()
-        # LaMa 是具体文件；文件不存在时定位其所在 models 目录，避免误建名为 lama.pt 的文件夹。
-        target = p.parent if key == "lama" else p
+        p = model_path(key)
+        info_layout_file = key == "lama"
+        target = p.parent if info_layout_file else p
         try:
             target.mkdir(parents=True, exist_ok=True)
             open_in_explorer(target)
@@ -264,8 +550,10 @@ class SettingsPage(BaseTaskPage):
     def _run_model_job(self, key: str, force: bool = False) -> None:
         if self._busy:
             return
+        from scripts.download_models import model_info
+
         self._download_key = key
-        name = "LaMa 去水印模型" if key == "lama" else "SD1.5 换装模型"
+        name = model_info(key)["name"]
 
         def job(progress, cancel):
             download_model(
@@ -278,12 +566,203 @@ class SettingsPage(BaseTaskPage):
 
         def done(_result):
             self.refresh_model_status(deep=False)
-            self._set_status(f"{name}校验/下载完成，已可离线使用。")
+            self.outfit_page_defaults_changed()
+            self._set_status(f"{name} 下载/校验完成，已可离线使用。")
 
         self.start_job(job, done)
 
+    # ---------------- 应用内更新 ----------------
+    def _refresh_update_controls(self) -> None:
+        self.update_install_btn.setEnabled(
+            bool(self._update_result and self._update_result["info"]["available"])
+            and not self._busy
+        )
+
+    def _on_save_update_url(self) -> None:
+        url = self.update_url_edit.text().strip()
+        s = QSettings(ORG, APP)
+        s.setValue(UPDATER_SETTINGS_KEY_URL, url)
+        s.sync()
+        if url:
+            os.environ["JINGYING_UPDATE_URL"] = url
+        else:
+            os.environ.pop("JINGYING_UPDATE_URL", None)
+        self.update_status_label.setText(
+            "更新清单地址已保存。" if url else "已清空更新清单地址（自动检查不会运行）。"
+        )
+
+    def _on_update_auto_toggled(self, checked: bool) -> None:
+        s = QSettings(ORG, APP)
+        s.setValue(UPDATER_SETTINGS_KEY_AUTO, bool(checked))
+        s.sync()
+
+    def install_dir_for_update(self) -> Path:
+        if getattr(sys, "frozen", False):
+            return Path(sys.executable).resolve().parent
+        return PROJECT_ROOT
+
+    def _on_check_update(self, silent: bool = False) -> None:
+        if self._busy:
+            return
+        source = self.update_source()
+        if not source:
+            msg = "请先填写 HTTPS latest.json 或本机 latest.json 路径并保存。"
+            self.update_status_label.setText(msg)
+            if not silent:
+                self._set_status(msg)
+            return
+        from app.runtime.updater import check_for_update, load_manifest_from_source, plan_update
+
+        install_dir = self.install_dir_for_update()
+
+        def job(progress, cancel):
+            progress(0, 0, "正在读取更新清单…")
+            info = check_for_update(source)
+            if not info["available"]:
+                return {"info": info, "plan": None, "install_dir": str(install_dir)}
+            loaded = load_manifest_from_source(source)
+            progress(0, 0, "正在比对本机文件（仅计算有差异的文件）…")
+            plan = plan_update(info["manifest"], install_dir, loaded)
+            return {"info": info, "plan": plan, "install_dir": str(install_dir)}
+
+        def done(result):
+            self._update_result = result
+            try:
+                s = QSettings(ORG, APP)
+                s.setValue(UPDATER_SETTINGS_KEY_LAST, str(int(time.time())))
+                s.sync()
+            except Exception:  # noqa: BLE001
+                pass
+            info = result["info"]
+            if not info["compatible"]:
+                msg = (
+                    f"发现 v{info['remote_version']}，但最低兼容版本为 {info['min_compatible_version']}；"
+                    "当前版本过旧，请下载完整安装包升级。"
+                )
+            elif not info["newer"]:
+                msg = f"当前已是最新版本 v{info['current_version']}（清单版本 v{info['remote_version']}）。"
+            elif not info["available"]:
+                msg = f"发现 v{info['remote_version']}，但当前不满足更新条件。"
+            else:
+                plan = result["plan"] or {}
+                count = int(plan.get("change_count", 0))
+                nbytes = int(plan.get("total_bytes", 0))
+                notes = f"\n更新说明：{info['notes']}" if info.get("notes") else ""
+                msg = (
+                    f"发现新版本 v{info['remote_version']}（当前 v{info['current_version']}）："
+                    f"需更新 {count} 个文件（{format_gb(nbytes)}），"
+                    f"{plan.get('unchanged', 0)} 个文件一致无需下载。{notes}"
+                )
+            self.update_status_label.setText(msg)
+            self._refresh_update_controls()
+            if not silent:
+                self._set_status(msg.split("\n")[0])
+
+        self.start_job(job, done)
+
+    def _on_install_update(self) -> None:
+        if self._busy or not self._update_result:
+            return
+        info = self._update_result["info"]
+        plan = self._update_result["plan"]
+        if not info.get("available") or not plan:
+            return
+        if not plan.get("changes"):
+            self.update_status_label.setText("没有需要下载的差异文件。")
+            return
+        source = self.update_source()
+        from app.runtime.updater import (
+            check_for_update,
+            download_update,
+            load_manifest_from_source,
+            schedule_update_install,
+        )
+        from app.runtime.paths import updates_dir
+
+        version = info["remote_version"]
+        staging = updates_dir() / f"v{version}"
+        install_dir = Path(self._update_result["install_dir"])
+        manifest = info["manifest"]
+
+        def job(progress, cancel):
+            loaded = load_manifest_from_source(source)
+            # 版本变化时清空旧 staging，避免混入上一版本的残留文件
+            old_json = staging / "update.json"
+            if old_json.exists():
+                try:
+                    import json
+
+                    old_ver = json.loads(old_json.read_text(encoding="utf-8")).get("version")
+                    if old_ver != version and staging.exists():
+                        import shutil as _sh
+
+                        _sh.rmtree(staging, ignore_errors=True)
+                except Exception:  # noqa: BLE001
+                    pass
+            progress(0, max(1, int(plan.get("total_bytes", 1))), "准备下载更新文件…")
+            download_update(
+                manifest,
+                plan,
+                loaded,
+                staging,
+                progress_cb=lambda done_b, total_b, msg: progress(int(done_b), int(total_b), str(msg)),
+                cancel_event=cancel,
+            )
+            return str(staging)
+
+        def done(stage_str):
+            stage = Path(stage_str)
+            if not getattr(sys, "frozen", False):
+                msg = (
+                    f"更新已下载并校验到 {stage}（源码运行模式不自动覆盖源码，可手动应用或用于打包验证）。"
+                )
+                self.update_status_label.setText(msg)
+                self._set_status(msg)
+                return
+            try:
+                pid = schedule_update_install(stage, install_dir, manifest, restart=True)
+            except Exception as exc:  # noqa: BLE001
+                QMessageBox.warning(self, "无法启动更新程序", str(exc))
+                self.update_status_label.setText(f"启动更新程序失败：{exc}")
+                return
+            self.update_status_label.setText(
+                f"更新程序已启动（PID {pid}）：应用退出后替换文件，失败自动回滚，成功后自动重启。"
+            )
+            QMessageBox.information(
+                self,
+                "即将更新",
+                "更新文件已下载并校验完成，应用将关闭以完成更新，随后自动重启。\n"
+                "模型目录与 outputs 不会被改动。",
+            )
+            app = QApplication.instance()
+            if app is not None:
+                app.quit()
+
+        self.start_job(job, done)
+
+    def maybe_auto_check(self) -> None:
+        if not getattr(sys, "frozen", False):
+            return
+        if self._busy or not self.update_auto_check.isChecked():
+            return
+        source = self._saved_update_url()
+        if not source:
+            return
+        try:
+            last = int(QSettings(ORG, APP).value(UPDATER_SETTINGS_KEY_LAST, 0) or 0)
+        except Exception:  # noqa: BLE001
+            last = 0
+        if int(time.time()) - last < 24 * 3600:
+            return
+        if self.update_url_edit.text().strip() != source:
+            self.update_url_edit.setText(source)
+        self._on_check_update(silent=True)
+
+    # ---------------- 临时目录 / 诊断 ----------------
     def _pick_temp_dir(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "选择临时目录", self.temp_edit.text().strip() or str(Path.home()))
+        folder = QFileDialog.getExistingDirectory(
+            self, "选择临时目录", self.temp_edit.text().strip() or str(Path.home())
+        )
         if folder:
             self.temp_edit.setText(folder)
 
@@ -314,6 +793,7 @@ class SettingsPage(BaseTaskPage):
         from app import __version__
         from app.runtime.device import device_summary
         from app.runtime.ffmpeg import find_ffmpeg
+        from app.runtime.gpu_profile import active_profile
 
         if path is None:
             out_dir = PROJECT_ROOT / "outputs" / "diagnostics"
@@ -327,19 +807,27 @@ class SettingsPage(BaseTaskPage):
             ffmpeg_text = find_ffmpeg()
         except Exception as exc:  # noqa: BLE001
             ffmpeg_text = f"未找到（{exc}）"
+        prof = active_profile()
         lines = [
             "净影工作台诊断信息",
             f"时间：{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
             f"版本：{__version__}",
             f"系统：{platform.system()} {platform.release()} ({platform.version()})",
             f"Python：{sys.version.split()[0]}（{sys.executable}）",
+            f"冻结版：{'是' if getattr(sys, 'frozen', False) else '否'}",
             f"设备：{device_summary()}",
+            f"显卡档位：{prof['tier_label']}（{prof['tier_range']}，override={prof.get('override', 'auto')}）",
+            f"档位参数：LaMa 长边 {prof['lama_max_side']}，换装 {prof['outfit_max_side']}px / {prof['outfit_steps']} 步，SDXL={'可用' if prof.get('supports_sdxl') else '不可用'}",
+            f"当前换装模型：{outfit_model_key()}",
             f"FFmpeg：{ffmpeg_text}",
             f"临时目录：{self.current_temp_dir()}",
             f"模型目录：{models_dir()}",
+            f"更新清单：{self.update_source() or '未配置'}",
         ]
         for status in model_status_all(deep=False):
-            lines.append(f"模型 [{status['name']}]：{'就绪' if status['ok'] else '未就绪'} · {status['detail']} · {status['path']}")
+            lines.append(
+                f"模型 [{status['name']}]：{'就绪' if status['ok'] else '未就绪'} · {status['detail']} · {status['path']}"
+            )
         for label, target in (("临时目录磁盘", Path(self.current_temp_dir())), ("项目磁盘", PROJECT_ROOT)):
             try:
                 usage = shutil.disk_usage(target if target.exists() else target.parent)
@@ -367,3 +855,10 @@ class SettingsPage(BaseTaskPage):
             open_in_explorer(out_dir if out_dir.exists() else out_dir.parent)
         except Exception as exc:  # noqa: BLE001
             self._set_status(f"打开诊断目录失败：{exc}")
+
+    def refresh_actions(self) -> None:
+        if hasattr(self, "update_install_btn"):
+            self.update_install_btn.setEnabled(
+                bool(self._update_result and self._update_result["info"].get("available"))
+                and not self._busy
+            )
