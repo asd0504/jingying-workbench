@@ -27,6 +27,15 @@ def _preserve_user_qsettings():
         s.sync()
 
 
+@pytest.fixture(autouse=True)
+def _simulate_ready_watermark_model(monkeypatch):
+    """历史 GUI 用例默认去水印模型已就绪；测试里不弹出文件选择/下载对话框（不改变磁盘模型）。"""
+    import app.ui.main_window as mw
+
+    if hasattr(mw, "ensure_model_ready"):
+        monkeypatch.setattr(mw, "ensure_model_ready", lambda parent, feature, keys=None, force_dialog=False: "lama")
+
+
 def _gradient(w: int, h: int, phase: float = 0.0) -> np.ndarray:
     y, x = np.mgrid[0:h, 0:w]
     r = (50 + 0.45 * x + 35 * np.sin((x + phase) / 55.0)).clip(0, 255)

@@ -689,3 +689,47 @@ tests/test_v060.py             v0.6.0 新增 5 例测试
 - 默认目标 `%LOCALAPPDATA%\Programs\JingYing`；当系统盘剩余空间不足 `RequiredBytes + 300MB` 时自动选择剩余空间最大的固定磁盘 `X:\Programs\JingYing`；静默参数 `/S --silent /D=目录 --dir=目录 --no-launch --no-shortcut --no-reg`。
 - 正常安装创建桌面/开始菜单快捷方式（`净影工作台.lnk`）、`uninstall.ps1`/`uninstall.cmd` 与 HKCU Uninstall 注册表项；不写 HKLM、不需要管理员权限。
 - 未签名：首次运行可能触发 SmartScreen“更多信息 → 仍要运行”，属于预期提示。
+## 16. v0.8.0 运行原理补充（双模式视频生成、文生图、统一模型选择）
+
+### 16.1 统一模型选择与按需下载弹窗（`app/ui/model_dialog.py`）
+
+- 安装包只含程序本体；启动、切页不下载模型。只有用户在去水印页点击预览/导出、在视频生成/文生图页点击生成/管理模型、在文生图页下载 LCM 加速包，且所选模型未就绪时，才弹出 `ModelPickerDialog`。
+- 弹窗展示每个候选模型：名称、用途、体积、许可证、最少显存档位、当前显卡档位提示、保存路径、磁盘剩余空间与还需下载字节数；空间不足时禁用「下载并使用」。
+- 用户点击「下载并使用」后，用后台 `Worker` 调用 `download_model()`：逐文件校验，已存在且校验通过的跳过；`.part` 断点续传、进度/取消；下载前再次用 `can_download_model()` 检查模型目录所在磁盘剩余空间；完成后逐文件大小/SHA256 校验并原子改名。
+- 已就绪模型直接显示「使用此模型」，不强制重新下载；每个功能用 QSettings `selectedModel/<feature>` 记住选择。注册表新增 `FEATURE_MODELS`/`FEATURE_TITLES`/`recommend_model()`，功能包括 watermark、video、text2img、accelerator、outfit（mosaic 为后续模块预留映射到 LaMa）。
+
+### 16.2 新增模型包（`scripts/download_models.py`、`app/engines/model_manager.py`）
+
+| key | 名称 | 文件/体积 | 来源（优先 hf-mirror，备用 huggingface） | 许可 |
+| --- | --- | --- | --- | --- |
+| `sd15-base` | SD1.5 文生图基础模型 | 13 文件 / ≈2.0 GiB（FP16，标准 4 通道 UNet） | `stable-diffusion-v1-5/stable-diffusion-v1-5` | CreativeML OpenRAIL-M |
+| `wan21-t2v-1.3b` | Wan 2.1 T2V-1.3B 文生视频 | 19 文件 / ≈26.9 GiB（官方 Diffusers fp32 分片，含 T5 编码器） | `Wan-AI/Wan2.1-T2V-1.3B-Diffusers` | Apache-2.0 |
+| `lcm-lora-sdv1-5`（已有） | LCM-LoRA 加速包 | 1 文件 / ≈128 MiB | `latent-consistency/lcm-lora-sdv1-5` | 见源仓库 |
+
+- 全部模型均不默认下载；设置页展示并管理 7 个模型包（lama / sd15-inpaint / lcm-lora-sdv1-5 / realisticvision-inpaint / sdxl-inpaint / sd15-base / wan21-t2v-1.3b）。
+- `model_manager` 新增 `disk_free_bytes()`、`model_download_need()`、`can_download_model()`、`selected_model_key()/set_selected_model()`、`is_ready()`；`download_model()` 在开始前做磁盘空间硬检查。
+
+### 16.3 视频生成引擎（`app/engines/video_gen.py`、`app/ui/pages/video_page.py`）
+
+- **离线本地 `generate_local_video()`**：`diffusers.WanPipeline.from_pretrained(<模型目录>, local_files_only=True)`；输出比例映射到 480p 尺寸（16:9→832×480，9:16→480×832，1:1→480×480，4:3→640×480，3:4→480×640；720p 预留给后续）。帧数为 `4n+1`（5 秒×16fps→81 帧）。6–15GB 显存使用 `enable_sequential_cpu_offload()`（T5 编码器逐层 offload，避免 6GB OOM），≥15GB 直接 `.to("cuda")`；VAE 开启 tiling/slicing。采样通过 `callback_on_step_end` 上报进度并响应取消（设置 `pipe._interrupt=True`）；帧序列通过 stdin 管道交给 FFmpeg 编码为 H.264 `yuv420p`、`crf 18`、`+faststart` 的无音轨 MP4；生成结束 `del pipe` + `gc.collect()` + `torch.cuda.empty_cache()` 释放显存与内存。输出 `outputs/video_gen/{提示词摘要}_{时间戳}.mp4`，同名自动加序号不覆盖。
+- **在线云端 `generate_online_video()`**：火山方舟任务式 API：`POST {base}/contents/generations/tasks`（body：model、content=[{type:text,text:prompt}]、ratio、resolution、duration、watermark=false，可选 generate_audio/seed）→ 拿到任务 id → `GET {base}/contents/generations/tasks/{id}` 轮询（queued/running/succeeded/failed）→ 成功后 `httpx.stream` 下载 `content.video_url` 到 `outputs/video_gen/`（先 `.part` 再原子改名）。取消只停止本地等待，云端任务可能继续计费，进度文案与首次费用确认弹窗均明确提示。
+- **页面**：豆包 Seedance 风格左右布局——左侧提示词、负向提示词、参数网格（模型、比例、分辨率、时长、帧率、步数、CFG、种子、声音），右侧结果预览与任务历史（双击/播放按钮调用系统播放器，打开所在位置，重新生成）。顶部 `[离线本地 | 在线云端]` 模式切换：离线固定 480p/5 秒/16fps/无声；在线比例含 21:9 与 adaptive、时长 4–30 秒、分辨率 480p/720p/1080p、可选声音。在线未配置 Provider/Key 时提示前往「API 与 MCP」配置页。
+
+### 16.4 文生图引擎（`app/engines/text2img.py`、`app/ui/pages/text2img_page.py`）
+
+- **离线本地 `generate_local_images()`**：`StableDiffusionPipeline.from_pretrained(<sd15-base 目录>, variant="fp16", safety_checker=None, requires_safety_checker=False, local_files_only=True)`；可选 LCM-LoRA（`load_lora_weights` → `fuse_lora()` → `LCMScheduler`，默认 6 步 / CFG 1.5；未启用时默认 20 步 / CFG 7.0）；6GB 显存启用 `enable_model_cpu_offload()`，≥8GB 直接 `.to("cuda")`；`enable_vae_slicing()`。尺寸预设 512×512 / 512×768 / 768×512 / 768×432 / 432×768；张数 1–4，每张 seed+idx；采样回调上报进度并支持取消（中断后删除本次已生成文件）；结束释放显存与内存。输出 PNG 到 `outputs/text2img/`。
+- **在线云端 `generate_online_images()`**：统一 `POST {base}/images/generations`；火山方舟 Seedream 适配器发送 `model/prompt/size/response_format=url/watermark=false/seed`；OpenAI 兼容适配器发送 `model/prompt/size` 与可选 `n`。响应兼容 `data[].b64_json` 与 `data[].url`（下载后按魔数保存 PNG/JPG/WebP），逐张上报进度、支持取消并清理未完成文件；张数 >1 时按张循环调用，避免不同 Provider 批量参数差异。
+- **页面**：双模式切换、提示词/负向、模型管理、画面比例、张数 1–4、步数/CFG/种子、LCM 开关与独立下载入口；右侧预览 QPixmap（保持比例）、历史缩略图列表、打开位置、重新生成；在线模式同样有首次费用确认弹窗。
+
+### 16.5 在线服务配置（`app/engines/api_settings.py`、`app/ui/pages/api_page.py`）
+
+- 配置文件仍为 `%APPDATA%\JingYing\api_config.json`，仅保存 Provider/Base URL/模型名；保存对话配置时保留视频/文生图字段，互不覆盖。Base URL 强制 HTTPS（仅 `http://127.0.0.1` / `http://localhost` 例外）。
+- Provider 表：视频默认 `volcengine_ark`（Seedance，模型 ID 可下拉常见值或手填 `ep-…`/新版 ID），`kling`、`jimeng`、`custom_video` 为预留位；文生图默认 `volcengine_ark`（Seedream），已实现 `openai`（OpenAI 兼容图片接口），`kling`、`jimeng` 为预留位。预留 Provider 可保存配置，但生成/测试时明确报「预留 Provider」而不伪造调用。
+- API Key 分用户名存 Windows 凭据管理器（keyring service `JingYingWorkbench`，用户名 `video_api_key` / `image_api_key`），也可用环境变量 `JINGYING_VIDEO_API_KEY` / `JINGYING_IMAGE_API_KEY` 覆盖；页面提供显示/保存/清除与轻量连通性测试（`GET {base}/models`，401/403 判定鉴权失败）。
+- 在线配置保存后，视频/文生图页切换模式或重新进入页面时自动刷新模型标签；服务未配置时生成按钮引导至配置页。
+
+### 16.6 版本与验证
+
+- 版本号统一 `0.8.0`（`pyproject.toml`、`app/__init__.py`、`app/mcp_server.py`）；导航 12 页（末尾新增「视频生成」「文生图」），主窗口关闭时统一 `shutdown()` 取消后台任务。
+- 测试：`tests/test_v080.py` 12 例，覆盖模型注册表/磁盘拦截/弹窗状态/服务配置/在线视频与文生图任务链路/离线假管线编码/双模式页面/API 服务卡片；全量 `64 passed, 8 skipped`（LaMa 模型按需未下载时依赖真实权重的 8 个用例自动跳过）。
+- 未实测：真实 Wan 2.1（约 27 GiB）与 SD1.5 权重下载/推理、真实火山方舟/OpenAI 云端调用；上述链路均通过注入假管线与 mock HTTP 验证。

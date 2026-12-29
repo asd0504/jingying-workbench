@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from app.engines import model_manager
 from app.engines.lama import LamaEngine
 from app.engines.video_pipeline import (
     CancelledError,
@@ -14,6 +15,11 @@ from app.engines.video_pipeline import (
     process_video,
 )
 from app.runtime.ffmpeg import extract_frame, probe_video
+
+pytestmark = pytest.mark.skipif(
+    not model_manager.is_ready("lama"),
+    reason="LaMa 去水印模型尚未按需下载（约 197 MB）",
+)
 
 
 def test_inpaint_single_video_frame_changes_region(sample_video: tuple[Path, tuple[int, int, int, int]]) -> None:

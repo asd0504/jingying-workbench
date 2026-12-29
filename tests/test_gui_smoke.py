@@ -2,12 +2,20 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QFileDialog
 
+from app.engines import model_manager
 from app.runtime.ffmpeg import probe_video
 from app.ui.main_window import MainWindow
+
+# 去水印端到端冒烟需要真实 LaMa 权重（按需下载，不随仓库分发）；模型未下载时跳过，避免误触发下载弹窗。
+pytestmark = pytest.mark.skipif(
+    not model_manager.is_ready("lama"),
+    reason="LaMa 去水印模型尚未按需下载（约 197 MB），跳过依赖真实权重的 GUI 冒烟用例",
+)
 
 
 def _drag_rect(window: MainWindow, rect: tuple[float, float, float, float]) -> None:

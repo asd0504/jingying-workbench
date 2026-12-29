@@ -27,13 +27,21 @@ from app.engines.api_settings import (
     PROVIDER_PRESETS,
     chat_completion,
     clear_api_key,
+    clear_service_api_key,
     get_api_key,
+    get_provider,
+    get_service_api_key,
     load_api_config,
+    load_service_config,
     mask_api_key,
     mcp_server_config,
+    provider_presets,
     save_api_config,
     save_api_key,
+    save_service_api_key,
+    save_service_config,
     test_connection,
+    test_service_connection,
 )
 from app.ui.pages.shared import BaseTaskPage, MainCard, header_block, section_label
 
@@ -128,6 +136,27 @@ class ApiPage(BaseTaskPage):
         api_card.body.addWidget(hint)
         col.addWidget(api_card)
 
+        # ---------- 视频生成服务 ----------
+        self._svc: dict[str, dict] = {}
+        self._svc_buttons: list[QPushButton] = []
+        col.addWidget(
+            self._build_service_card(
+                "video",
+                "视频生成服务 · 在线模式",
+                "默认项：火山方舟 Seedance；可切换其他 Provider（可灵 / 即梦 / 自定义为预留位，当前仅保存配置）。"
+                "Key 独立保存到 Windows 凭据管理器（用户名 video_api_key），也可用环境变量 JINGYING_VIDEO_API_KEY 覆盖。",
+            )
+        )
+        # ---------- 文生图服务 ----------
+        col.addWidget(
+            self._build_service_card(
+                "image",
+                "文生图服务 · 在线模式",
+                "默认项：火山方舟 Seedream；可选 OpenAI / OpenAI 兼容图片接口（可灵 / 即梦为预留位）。"
+                "Key 独立保存（用户名 image_api_key），也可用环境变量 JINGYING_IMAGE_API_KEY 覆盖。",
+            )
+        )
+
         # ---------- API 对话测试 ----------
         chat_card = MainCard()
         chat_card.body.addWidget(section_label("API 对话测试"))
@@ -192,6 +221,181 @@ class ApiPage(BaseTaskPage):
         self.progress_bar = self.make_progress_bar()
         outer.addWidget(self.progress_bar)
         outer.addLayout(self.make_status_area())
+
+    # ---------- 视频 / 文生图服务配置 ----------
+    def _build_service_card(self, kind: str, title: str, hint_text: str) -> MainCard:
+        card = MainCard()
+        card.body.addWidget(section_label(title))
+        form = QFormLayout()
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setHorizontalSpacing(12)
+        form.setVerticalSpacing(8)
+
+        provider_combo = QComboBox()
+        for preset in provider_presets(kind):
+            provider_combo.addItem(preset["name"], preset["id"])
+        base_edit = QLineEdit()
+        base_edit.setPlaceholderText("https://…（必须 HTTPS；本机 localhost 可用 http）")
+        model_combo = QComboBox()
+        model_combo.setEditable(True)
+        model_combo.setToolTip("下拉为常用模型 ID，也可以直接手动输入新版模型 ID 或推理接入点 ID（ep-…）")
+        key_row = QHBoxLayout()
+        key_row.setSpacing(8)
+        key_edit = QLineEdit()
+        key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        key_edit.setPlaceholderText("粘贴 API Key（保存到 Windows 凭据管理器）")
+        show_check = QCheckBox("显示")
+        key_row.addWidget(key_edit, 1)
+        key_row.addWidget(show_check)
+
+        form.addRow("Provider", provider_combo)
+        form.addRow("Base URL", base_edit)
+        form.addRow("模型 ID", model_combo)
+        form.addRow("API Key", key_row)
+        card.body.addLayout(form)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        save_btn = QPushButton("保存配置")
+        save_btn.setObjectName("primaryBtn")
+        test_btn = QPushButton("测试连接")
+        test_btn.setObjectName("secondaryBtn")
+        clear_btn = QPushButton("清除 Key")
+        clear_btn.setObjectName("dangerBtn")
+        row.addWidget(save_btn)
+        row.addWidget(test_btn)
+        row.addWidget(clear_btn)
+        row.addStretch(1)
+        card.body.addLayout(row)
+
+        status_label = QLabel("")
+        status_label.setObjectName("infoLabel")
+        status_label.setWordWrap(True)
+        status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        card.body.addWidget(status_label)
+        hint = QLabel(hint_text)
+        hint.setObjectName("hintLabel")
+        hint.setWordWrap(True)
+        card.body.addWidget(hint)
+
+        state = {
+            "provider": provider_combo, "base": base_edit, "model": model_combo,
+            "key": key_edit, "show": show_check, "save": save_btn, "test": test_btn,
+            "clear": clear_btn, "status": status_label,
+        }
+        self._svc[kind] = state
+        self._svc_buttons.extend([save_btn, test_btn, clear_btn])
+        provider_combo.currentIndexChanged.connect(lambda _i, k=kind: self._on_service_provider_changed(k))
+        show_check.toggled.connect(
+            lambda checked, e=key_edit: e.setEchoMode(QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password)
+        )
+        save_btn.clicked.connect(lambda _=False, k=kind: self._on_save_service(k))
+        test_btn.clicked.connect(lambda _=False, k=kind: self._on_test_service(k))
+        clear_btn.clicked.connect(lambda _=False, k=kind: self._on_clear_service_key(k))
+        self._refresh_service_state(kind)
+        return card
+
+    def _refresh_service_state(self, kind: str) -> None:
+        st = self._svc[kind]
+        cfg = load_service_config(kind)
+        provider_id = cfg.get("provider", "")
+        idx = st["provider"].findData(provider_id)
+        st["provider"].blockSignals(True)
+        st["provider"].setCurrentIndex(idx if idx >= 0 else 0)
+        st["provider"].blockSignals(False)
+        preset = get_provider(kind, st["provider"].currentData() or provider_id)
+        st["base"].setText(cfg.get("base_url") or preset.get("base_url") or "")
+        st["model"].blockSignals(True)
+        st["model"].clear()
+        for m in preset.get("models", []):
+            st["model"].addItem(m)
+        st["model"].setEditText(cfg.get("model") or preset.get("default_model") or "")
+        st["model"].blockSignals(False)
+        key = get_service_api_key(kind)
+        st["key"].clear()
+        st["key"].setPlaceholderText("已保存：" + mask_api_key(key) if key else "粘贴 API Key（保存到 Windows 凭据管理器）")
+        reserved = "（预留，当前未接通生成接口）" if preset.get("reserved") else ""
+        st["status"].setText(f"当前 Provider：{preset['name']}{reserved} · API Key：{mask_api_key(key)}")
+
+    def _on_service_provider_changed(self, kind: str) -> None:
+        st = self._svc[kind]
+        preset = get_provider(kind, st["provider"].currentData() or "")
+        st["base"].setText(preset.get("base_url") or "")
+        st["model"].blockSignals(True)
+        st["model"].clear()
+        for m in preset.get("models", []):
+            st["model"].addItem(m)
+        st["model"].setEditText(preset.get("default_model") or "")
+        st["model"].blockSignals(False)
+        reserved = "（预留，当前仅保存配置）" if preset.get("reserved") else ""
+        st["status"].setText(f"已选择 Provider：{preset['name']}{reserved}。{preset.get('note', '')}")
+
+    def _on_save_service(self, kind: str) -> None:
+        st = self._svc[kind]
+        cfg = {
+            "provider": st["provider"].currentData() or "",
+            "base_url": st["base"].text().strip(),
+            "model": st["model"].currentText().strip(),
+        }
+        preset = get_provider(kind, cfg["provider"])
+        if preset.get("reserved"):
+            pass  # 预留 Provider 允许 base_url / model 留空，仅保存选择
+        elif not cfg["base_url"] or not cfg["model"]:
+            QMessageBox.information(self, "配置不完整", "请填写 Base URL 与模型 ID。")
+            return
+        try:
+            save_service_config(kind, cfg)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "保存失败", str(exc))
+            return
+        new_key = st["key"].text().strip()
+        if new_key and not save_service_api_key(kind, new_key):
+            QMessageBox.warning(self, "Key 保存失败", "无法写入系统凭据管理器；可改用环境变量。")
+        self._refresh_service_state(kind)
+        st = self._svc[kind]
+        preset = get_provider(kind, cfg["provider"])
+        suffix = "（预留 Provider：配置已保存，生成接口尚未接通）" if preset.get("reserved") else ""
+        st["status"].setText(f"配置已保存 · Provider：{preset['name']}{suffix} · 当前 API Key：{mask_api_key(get_service_api_key(kind))}")
+        self._set_status(f"{'视频生成' if kind == 'video' else '文生图'}服务配置已保存。")
+
+    def _on_clear_service_key(self, kind: str) -> None:
+        clear_service_api_key(kind)
+        self._svc[kind]["show"].setChecked(False)
+        self._refresh_service_state(kind)
+        self._svc[kind]["status"].setText("API Key 已清除（Provider / Base URL / 模型配置保留）。")
+        self._set_status("API Key 已清除。")
+
+    def _on_test_service(self, kind: str) -> None:
+        st = self._svc[kind]
+        provider_id = st["provider"].currentData() or ""
+        base = st["base"].text().strip()
+        model = st["model"].currentText().strip()
+        key = st["key"].text().strip() or get_service_api_key(kind)
+        preset = get_provider(kind, provider_id)
+        if preset.get("reserved"):
+            QMessageBox.information(
+                self,
+                "预留 Provider",
+                f"「{preset['name']}」是预留适配位：当前版本可以保存配置，但生成接口尚未接通，无法测试或生成。",
+            )
+            return
+        if not base or not model:
+            QMessageBox.information(self, "配置不完整", "请先填写 Base URL 与模型 ID。")
+            return
+        if not key:
+            QMessageBox.information(self, "缺少 API Key", "请先粘贴 API Key 并点击「保存配置」。")
+            return
+        st["status"].setText(f"正在测试 {preset['name']} 连通性…")
+
+        def job(progress, cancel):
+            return test_service_connection(kind, provider_id, base, key, model, timeout=30.0)
+
+        def done(res: dict) -> None:
+            msg = f"连接成功 · 延迟 {res.get('latency_ms', 0)} ms · {res.get('note', '')}"
+            self._svc[kind]["status"].setText(msg)
+            self._set_status(msg)
+
+        self.start_job(job, done)
 
     # ---------- 配置状态 ----------
     def _refresh_config_state(self) -> None:
@@ -290,7 +494,7 @@ class ApiPage(BaseTaskPage):
 
     def _set_busy(self, busy: bool) -> None:
         super()._set_busy(busy)
-        for btn in (self.api_save_btn, self.api_test_btn, self.api_clear_btn, self.chat_btn):
+        for btn in (self.api_save_btn, self.api_test_btn, self.api_clear_btn, self.chat_btn, *getattr(self, "_svc_buttons", [])):
             btn.setEnabled(not busy)
 
     def controls_for_busy(self) -> list:

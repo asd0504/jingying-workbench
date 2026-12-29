@@ -133,6 +133,46 @@ SDXL_INPAINT_FILES = [
     ),
 ]
 
+# SD1.5 基础文生图模型（标准 4 通道 UNet，FP16，仅英文提示词；不含 safety_checker 权重）
+SD15_BASE_FILES = [
+    ("model_index.json", 541, ""),
+    ("scheduler/scheduler_config.json", 308, ""),
+    ("feature_extractor/preprocessor_config.json", 342, ""),
+    ("text_encoder/config.json", 617, ""),
+    ("text_encoder/model.fp16.safetensors", 246144864, "77795e2023adcf39bc29a884661950380bd093cf0750a966d473d1718dc9ef4e"),
+    ("tokenizer/merges.txt", 524619, ""),
+    ("tokenizer/special_tokens_map.json", 472, ""),
+    ("tokenizer/tokenizer_config.json", 806, ""),
+    ("tokenizer/vocab.json", 1059962, ""),
+    ("unet/config.json", 743, ""),
+    ("unet/diffusion_pytorch_model.fp16.safetensors", 1719125304, "c83908253f9a64d08c25fc90874c9c8aef9a329ce1ca5fb909d73b0c83d1ea21"),
+    ("vae/config.json", 547, ""),
+    ("vae/diffusion_pytorch_model.fp16.safetensors", 167335342, "4fbcf0ebe55a0984f5a5e00d8c4521d52359af7229bb4d81890039d2aa16dd7c"),
+]
+
+# Wan2.1 T2V-1.3B Diffusers 版（官方 fp32 分片，约 26.9 GiB；仅收录推理必需文件）
+WAN21_T2V_FILES = [
+    ("model_index.json", 400, ""),
+    ("scheduler/scheduler_config.json", 751, ""),
+    ("text_encoder/config.json", 854, ""),
+    ("text_encoder/model.safetensors.index.json", 22476, ""),
+    ("text_encoder/model-00001-of-00005.safetensors", 4972389712, "c0ef3a140898e228a3520c9adec60743d2e8e5b3d229651bb37f1a3921919f99"),
+    ("text_encoder/model-00002-of-00005.safetensors", 4899225672, "481c7b2b39771c44df6dd8d13ee12ed072d731b4a650bd092885d4d52db229ad"),
+    ("text_encoder/model-00003-of-00005.safetensors", 4966309504, "f93148bcc04052a169e1e49bfcf6125df6cf9bf243cb9c627da75266cf8e35c3"),
+    ("text_encoder/model-00004-of-00005.safetensors", 4999880704, "a451792c739c05bca4606190cc2dd16731411bac03b4cf6aacc5767321f857c9"),
+    ("text_encoder/model-00005-of-00005.safetensors", 2885866152, "7e76e18d224531b8197a46231cb53daf7f2f6ca707130252becf933026ac4eea"),
+    ("tokenizer/special_tokens_map.json", 7079, ""),
+    ("tokenizer/spiece.model", 4548313, "e3909a67b780650b35cf529ac782ad2b6b26e6d1f849d3fbb6a872905f452458"),
+    ("tokenizer/tokenizer_config.json", 61758, ""),
+    ("tokenizer/tokenizer.json", 16837459, "20a46ac256746594ed7e1e3ef733b83fbc5a6f0922aa7480eda961743de080ef"),
+    ("transformer/config.json", 465, ""),
+    ("transformer/diffusion_pytorch_model.safetensors.index.json", 73296, ""),
+    ("transformer/diffusion_pytorch_model-00001-of-00002.safetensors", 4998781576, "6d011927dbd2cc8afe53d57abab04a8fd86f615d83324770d985fb058ece3a24"),
+    ("transformer/diffusion_pytorch_model-00002-of-00002.safetensors", 677289072, "b92ec2309b1f239af6f746431815a881afcc938abb26a4f08d9a2fd6c892f872"),
+    ("vae/config.json", 724, ""),
+    ("vae/diffusion_pytorch_model.safetensors", 507591892, "d6e524b3fffede1787a74e81b30976dce5400c4439ba64222168e607ed19e793"),
+]
+
 # 可选模型包描述；供 model_manager / 设置页 / 下载脚本共用。
 OPTIONAL_MODELS = {
     "lcm-lora-sdv1-5": {
@@ -164,12 +204,77 @@ OPTIONAL_MODELS = {
         "min_tier": "high",
         "files": SDXL_INPAINT_FILES,
         "note": "3B 模型，约 6.9 GB；仅 ≥8GB 显存可选，开启 CPU offload，速度较慢（OpenRAIL++-M）",
+        "license": "OpenRAIL++-M",
+    },
+    "sd15-base": {
+        "name": "SD1.5 文生图基础模型",
+        "dirname": "sd15-base",
+        "category": "text2img",
+        "repo": "stable-diffusion-v1-5/stable-diffusion-v1-5",
+        "variant": "fp16",
+        "min_tier": "low",
+        "files": SD15_BASE_FILES,
+        "note": "标准 4 通道 UNet，FP16 约 2.1 GB；搭配 LCM-LoRA 可在 4–8 步出图（CreativeML OpenRAIL-M）。提示词以英文效果最佳。",
+        "license": "CreativeML OpenRAIL-M",
+    },
+    "wan21-t2v-1.3b": {
+        "name": "Wan 2.1 T2V-1.3B 文生视频",
+        "dirname": "wan21-t2v-1.3b",
+        "category": "video",
+        "repo": "Wan-AI/Wan2.1-T2V-1.3B-Diffusers",
+        "variant": None,
+        "min_tier": "low",
+        "files": WAN21_T2V_FILES,
+        "note": "离线首版文生视频（480p / 5 秒 / 16fps / 无声）；官方 fp32 分片约 26.9 GiB（含 T5 编码器），6GB 显存靠 offload 运行，耗时较长（Apache-2.0）。",
+        "license": "Apache-2.0",
     },
 }
 
 OUTFIT_MODEL_KEYS = ["sd15-inpaint", "realisticvision-inpaint", "sdxl-inpaint"]
 CORE_MODEL_KEYS = ["lama", "sd15-inpaint"]
-ALL_MODEL_KEYS = ["lama", "sd15-inpaint", "lcm-lora-sdv1-5", "realisticvision-inpaint", "sdxl-inpaint"]
+ALL_MODEL_KEYS = [
+    "lama",
+    "sd15-inpaint",
+    "lcm-lora-sdv1-5",
+    "realisticvision-inpaint",
+    "sdxl-inpaint",
+    "sd15-base",
+    "wan21-t2v-1.3b",
+]
+
+# 各功能模块可选模型（弹窗与页面共用）；顺序即推荐优先级
+FEATURE_MODELS: dict[str, list[str]] = {
+    "watermark": ["lama"],
+    "mosaic": ["lama"],
+    "video": ["wan21-t2v-1.3b"],
+    "text2img": ["sd15-base"],
+    "accelerator": ["lcm-lora-sdv1-5"],
+    "outfit": ["sd15-inpaint", "realisticvision-inpaint", "sdxl-inpaint"],
+}
+FEATURE_TITLES: dict[str, str] = {
+    "watermark": "去水印",
+    "mosaic": "马赛克 / 遮挡修复",
+    "video": "视频生成",
+    "text2img": "文生图",
+    "accelerator": "LCM-LoRA 加速包",
+    "outfit": "AI 换装",
+}
+
+
+def feature_models(feature: str, tier: str | None = None) -> list[str]:
+    """返回某功能的可选模型 key 列表；显存档位不足的模型排后并仍可查看。"""
+    keys = list(FEATURE_MODELS.get(feature, []))
+    if tier in ("low", "mid", "high"):
+        order = {"low": 0, "mid": 1, "high": 2}
+        keys.sort(key=lambda k: order.get(model_info(k).get("min_tier", "low"), 0) > order.get(tier, 0))
+    return keys
+
+
+def recommend_model(feature: str, tier: str | None = None) -> str:
+    keys = feature_models(feature, tier)
+    if not keys:
+        raise ValueError(f"未知功能：{feature}")
+    return keys[0]
 
 
 def sha256_file(path: Path) -> str:
@@ -251,6 +356,7 @@ def model_info(key: str) -> dict:
             "size": spec["size"],
             "file_count": 1,
             "note": spec.get("note", ""),
+            "license": "Apache-2.0",
         }
     if key == "sd15-inpaint":
         return {
@@ -266,6 +372,7 @@ def model_info(key: str) -> dict:
             "size": model_size("sd15-inpaint"),
             "file_count": len(SD15_INPAINT_FILES),
             "note": "默认换装底座：FP16，13 个文件，约 2.0 GB",
+            "license": "CreativeML OpenRAIL-M",
         }
     if key in OPTIONAL_MODELS:
         meta = OPTIONAL_MODELS[key]
@@ -282,6 +389,7 @@ def model_info(key: str) -> dict:
             "size": model_size(key),
             "file_count": len(meta["files"]),
             "note": meta.get("note", ""),
+            "license": meta.get("license", "见源仓库"),
         }
     raise ValueError(f"未知模型：{key}")
 

@@ -79,6 +79,18 @@ MODEL_BLOCKS = [
         "约 6.9 GB；仅 ≥8GB 显存（如 RTX 5060 桌面端/5060 Laptop）可用，开启 CPU offload，速度较慢。",
         "高质换装",
     ),
+    (
+        "sd15-base",
+        "SD1.5 文生图基础模型（离线文生图）",
+        "标准 4 通道 UNet，FP16 约 2.1 GB；搭配可选 LCM-LoRA 可 4–8 步出图。",
+        "文生图",
+    ),
+    (
+        "wan21-t2v-1.3b",
+        "Wan 2.1 T2V-1.3B 文生视频模型（离线视频生成）",
+        "官方 Diffusers fp32 分片，约 26.9 GiB（含 T5 编码器）；6GB 显存靠逐层 offload 运行，耗时较长。",
+        "视频生成",
+    ),
 ]
 
 UPDATER_SETTINGS_KEY_URL = "updateManifestUrl"

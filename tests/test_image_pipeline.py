@@ -3,9 +3,16 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pytest
 
+from app.engines import model_manager
 from app.engines.image_ops import load_image, save_image
 from app.engines.lama import LamaEngine, make_rect_mask
+
+requires_lama = pytest.mark.skipif(
+    not model_manager.is_ready("lama"),
+    reason="LaMa 去水印模型尚未按需下载（约 197 MB）",
+)
 
 
 def test_mask_dilate_expands_area() -> None:
@@ -16,6 +23,7 @@ def test_mask_dilate_expands_area() -> None:
     assert np.all(mask0[20:30, 30:50] == 255)
 
 
+@requires_lama
 def test_lama_image_inpaint_only_touches_watermark_roi(sample_image: tuple[Path, tuple[int, int, int, int]], tmp_path: Path) -> None:
     src, (rx, ry, rw, rh) = sample_image
     rgb, alpha, _ = load_image(src)
@@ -44,6 +52,7 @@ def test_lama_image_inpaint_only_touches_watermark_roi(sample_image: tuple[Path,
     assert np.array_equal(rgb_orig_again, rgb)
 
 
+@requires_lama
 def test_empty_mask_returns_copy_without_changes(sample_image: tuple[Path, tuple[int, int, int, int]]) -> None:
     src, _ = sample_image
     rgb, _, _ = load_image(src)

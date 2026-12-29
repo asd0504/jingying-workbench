@@ -203,6 +203,90 @@ def model_status_all(deep: bool = False) -> list[dict]:
     return [model_status(k, deep=deep) for k in ALL_MODEL_KEYS]
 
 
+def selected_model_key(feature: str) -> str:
+    """读取某功能上次选用的模型 key（没有保存则返回推荐项）。"""
+    from scripts.download_models import FEATURE_MODELS, recommend_model
+
+    keys = FEATURE_MODELS.get(feature, [])
+    if not keys:
+        return ""
+    try:
+        from PySide6.QtCore import QSettings
+        from app.runtime.paths import APP, ORG
+
+        saved = str(QSettings(ORG, APP).value(f"selectedModel/{feature}", "") or "").strip()
+        if saved in keys:
+            return saved
+    except Exception:  # noqa: BLE001
+        pass
+    return recommend_model(feature)
+
+
+def set_selected_model(feature: str, key: str) -> str:
+    from scripts.download_models import FEATURE_MODELS
+
+    if key not in FEATURE_MODELS.get(feature, []):
+        raise ValueError(f"模型 {key} 不属于功能 {feature}")
+    try:
+        from PySide6.QtCore import QSettings
+        from app.runtime.paths import APP, ORG
+
+        s = QSettings(ORG, APP)
+        s.setValue(f"selectedModel/{feature}", key)
+        s.sync()
+    except Exception:  # noqa: BLE001
+        pass
+    return key
+
+
+def _existing_ancestor(path: Path) -> Path:
+    p = path
+    while not p.exists() and p != p.parent:
+        p = p.parent
+    return p
+
+
+def disk_free_bytes(path: Path | None = None) -> int:
+    """返回模型目录所在磁盘的剩余空间（字节）；失败返回 -1。"""
+    import shutil
+
+    target = _existing_ancestor(Path(path) if path is not None else models_dir())
+    try:
+        return int(shutil.disk_usage(str(target)).free)
+    except Exception:  # noqa: BLE001
+        return -1
+
+
+def model_download_need(key: str) -> int:
+    """估算还需下载的字节数（已就绪文件不计入）。"""
+    from scripts.download_models import model_files, model_info
+
+    info = model_info(key)
+    root = model_path(key)
+    need = 0
+    for rel, size, _sha in model_files(key):
+        dest = root if info["layout"] == "file" else root / rel
+        if not dest.exists() or dest.stat().st_size != size:
+            part = dest.with_suffix(dest.suffix + ".part")
+            have = part.stat().st_size if part.exists() and part.stat().st_size <= size else 0
+            need += max(0, size - have)
+    return need
+
+
+def can_download_model(key: str) -> tuple[bool, int, int]:
+    """返回 (空间是否足够, 所需字节, 剩余字节)。未知模型抛出 ValueError。"""
+    need = model_download_need(key)
+    free = disk_free_bytes(_existing_ancestor(model_path(key)))
+    return (free < 0 or free >= need), need, free
+
+
+def is_ready(key: str) -> bool:
+    try:
+        return bool(model_status(key, deep=False)["ok"])
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def format_gb(num_bytes: int | float) -> str:
     if num_bytes >= 1024**3:
         return f"{num_bytes / 1024**3:.2f} GB"
@@ -238,6 +322,12 @@ def download_model(
         files = model_files(key)
         total_all = sum(s for _, s, _ in files)
         root = model_path(key)
+        ok_space, need_bytes, free_bytes = can_download_model(key)
+        if not ok_space:
+            raise RuntimeError(
+                f"磁盘剩余空间不足：还需 {format_gb(need_bytes)}，当前仅剩 {format_gb(free_bytes)}。"
+                "请清理磁盘或更换模型目录后重试。"
+            )
         if info["layout"] == "file":
             root.parent.mkdir(parents=True, exist_ok=True)
         else:
@@ -249,6 +339,8 @@ def download_model(
             "lcm-lora-sdv1-5": "LCM-LoRA",
             "realisticvision-inpaint": "RealisticVision",
             "sdxl-inpaint": "SDXL",
+            "sd15-base": "SD1.5 文生图",
+            "wan21-t2v-1.3b": "Wan2.1 文生视频",
         }.get(key, info["name"])
         report(0, f"正在校验 {info['name']}…")
         offset = 0

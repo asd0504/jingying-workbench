@@ -59,6 +59,9 @@ from app.ui.pages.hd_page import QuickHdPage
 from app.ui.pages.outfit_page import OutfitPage
 from app.ui.pages.shared import open_in_explorer
 from app.ui.pages.settings_page import SettingsPage
+from app.ui.pages.text2img_page import Text2ImgPage
+from app.ui.pages.video_page import VideoGenPage
+from app.ui.model_dialog import ensure_model_ready
 from app.ui.recent import add_recent, clear_recent, recent_files
 from app.ui.theme import DEFAULT_THEME, THEME_NAMES, THEMES, apply_theme
 from app.ui.worker import Worker
@@ -135,7 +138,7 @@ class MainWindow(QMainWindow):
         self.nav_buttons: list[QPushButton] = []
         self._page_titles = [
             "去水印", "快速高清", "格式转换", "分离音视频", "AI 换装", "文稿净化",
-            "批量处理", "小组联动", "设置与模型", "API 与 MCP",
+            "批量处理", "小组联动", "设置与模型", "API 与 MCP", "视频生成", "文生图",
         ]
         nav_tips = [
             "图片 / 视频去水印",
@@ -147,7 +150,9 @@ class MainWindow(QMainWindow):
             "多文件 / 文件夹队列、暂停取消重试与工程预设",
             "局域网小组分工与同网络文件上传",
             "模型校验下载、临时目录与运行诊断",
-            "接入 OpenAI 兼容 API 与 MCP 插件",
+            "接入 OpenAI 兼容 API、视频 / 文生图服务与 MCP 插件",
+            "在线 / 离线双模式视频生成（离线 Wan 2.1，在线 Seedance）",
+            "在线 / 离线双模式文生图（离线 SD1.5 + LCM-LoRA，在线 Seedream / OpenAI 兼容）",
         ]
         for i, (title, tip) in enumerate(zip(self._page_titles, nav_tips)):
             btn = QPushButton(title)
@@ -416,9 +421,12 @@ class MainWindow(QMainWindow):
         self.group_page = GroupPage(self)
         self.settings_page = SettingsPage(self)
         self.api_page = ApiPage(self)
+        self.video_page = VideoGenPage(self)
+        self.text2img_page = Text2ImgPage(self)
         for page in (
             self.hd_page, self.convert_page, self.av_page, self.outfit_page, self.doc_page,
             self.batch_page, self.group_page, self.settings_page, self.api_page,
+            self.video_page, self.text2img_page,
         ):
             self.pages.addWidget(page)
         self.nav_buttons[0].setChecked(True)
@@ -457,6 +465,16 @@ class MainWindow(QMainWindow):
         if index == 4:
             try:
                 self.outfit_page.on_page_shown()
+            except Exception:  # noqa: BLE001
+                pass
+        elif index == 10:
+            try:
+                self.video_page.on_page_shown()
+            except Exception:  # noqa: BLE001
+                pass
+        elif index == 11:
+            try:
+                self.text2img_page.on_page_shown()
             except Exception:  # noqa: BLE001
                 pass
 
@@ -759,9 +777,19 @@ class MainWindow(QMainWindow):
             self.cancel_btn.setEnabled(True)
         self._refresh_actions()
 
+    def _ensure_watermark_model(self) -> bool:
+        """点击去水印（预览/导出）时按需检查模型：已就绪直接用，否则弹出选择下载窗口。"""
+        key = ensure_model_ready(self, "watermark")
+        if not key:
+            self._set_status("已取消：去水印模型尚未下载。下载后可再次点击预览或导出。")
+            return False
+        return True
+
     # ---------- 预览 ----------
     def _on_preview(self) -> None:
         if self._busy or not self.canvas.has_annotations():
+            return
+        if not self._ensure_watermark_model():
             return
         ctx = self.context_spin.value()
         feather = float(self.feather_spin.value())
@@ -831,6 +859,8 @@ class MainWindow(QMainWindow):
     # ---------- 导出 ----------
     def _on_export(self) -> None:
         if self._busy or not self.canvas.has_annotations():
+            return
+        if not self._ensure_watermark_model():
             return
         if self.mode == "image":
             self._export_image()
@@ -1051,6 +1081,7 @@ class MainWindow(QMainWindow):
         for page in (
             self.hd_page, self.convert_page, self.av_page, self.outfit_page, self.doc_page,
             self.batch_page, self.group_page, self.settings_page, self.api_page,
+            self.video_page, self.text2img_page,
         ):
             try:
                 page.shutdown()

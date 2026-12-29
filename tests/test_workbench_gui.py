@@ -24,9 +24,9 @@ def test_workbench_navigation(qtbot) -> None:
     qtbot.addWidget(window)
     window.show()
     qtbot.wait(100)
-    assert window.nav_buttons and len(window.nav_buttons) == 10
-    assert window.pages.count() == 10
-    titles = ["去水印", "快速高清", "格式转换", "分离音视频", "AI 换装", "文稿净化", "批量处理", "小组联动", "设置与模型", "API 与 MCP"]
+    assert window.nav_buttons and len(window.nav_buttons) == 12
+    assert window.pages.count() == 12
+    titles = ["去水印", "快速高清", "格式转换", "分离音视频", "AI 换装", "文稿净化", "批量处理", "小组联动", "设置与模型", "API 与 MCP", "视频生成", "文生图"]
     for i, btn in enumerate(window.nav_buttons):
         qtbot.mouseClick(btn, Qt.MouseButton.LeftButton)
         assert window.pages.currentIndex() == i
@@ -41,6 +41,8 @@ def test_workbench_navigation(qtbot) -> None:
     assert window.group_page is window.pages.widget(7)
     assert window.settings_page is window.pages.widget(8)
     assert window.api_page is window.pages.widget(9)
+    assert window.video_page is window.pages.widget(10)
+    assert window.text2img_page is window.pages.widget(11)
     window.close()
 
 
