@@ -328,6 +328,13 @@ def download_model(
                 f"磁盘剩余空间不足：还需 {format_gb(need_bytes)}，当前仅剩 {format_gb(free_bytes)}。"
                 "请清理磁盘或更换模型目录后重试。"
             )
+        from app.engines.model_security import audit_model, license_acknowledged
+
+        sec_report = audit_model(key, deep=False)
+        if not sec_report.get("safe"):
+            raise RuntimeError("模型未通过安全审查，已阻止下载：" + str(sec_report.get("detail", "")))
+        if not license_acknowledged(key):
+            raise RuntimeError("尚未确认该模型的许可证与安全审查信息，请先在模型弹窗或设置页确认。")
         if info["layout"] == "file":
             root.parent.mkdir(parents=True, exist_ok=True)
         else:

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import httpx
 
+from app.engines import content_safety
 from app.engines.common import CancelledError
 
 LOCAL_IMAGE_MODEL_KEY = "sd15-base"
@@ -102,13 +103,28 @@ def _build_sd_pipeline(model_dir: Path, lcm_dir: Path | None, dtype, use_lcm: bo
 
     if _PIPELINE_FACTORY is not None:
         return _PIPELINE_FACTORY(str(model_dir), str(lcm_dir) if lcm_dir else "", dtype, bool(use_lcm))
+    sc_dir = model_dir / "safety_checker"
+    fe_dir = model_dir / "feature_extractor"
+    if not (sc_dir / "config.json").exists() or not (sc_dir / "model.fp16.safetensors").exists():
+        raise ValueError(
+            "模型本体内容审查文件（safety_checker）缺失，无法保证生成内容安全；"
+            "请在文生图模型弹窗中重新下载 SD1.5 基础模型。"
+        )
+    from diffusers import StableDiffusionSafetyChecker
+    from transformers import CLIPImageProcessor
+
+    safety_checker = StableDiffusionSafetyChecker.from_pretrained(
+        str(sc_dir), variant="fp16", torch_dtype=dtype, local_files_only=True
+    )
+    feature_extractor = CLIPImageProcessor.from_pretrained(str(fe_dir), local_files_only=True)
     pipe = StableDiffusionPipeline.from_pretrained(
         str(model_dir),
         torch_dtype=dtype,
         variant="fp16",
         local_files_only=True,
-        safety_checker=None,
-        requires_safety_checker=False,
+        safety_checker=safety_checker,
+        feature_extractor=feature_extractor,
+        requires_safety_checker=True,
     )
     if use_lcm:
         if lcm_dir is None or not lcm_dir.exists():
@@ -164,6 +180,7 @@ def generate_local_images(
     prompt = (prompt or "").strip()
     if not prompt:
         raise ValueError("请先输入画面描述（提示词）。")
+    prompt_review = content_safety.ensure_prompt_allowed(prompt)
     count = max(1, min(4, int(count)))
     from app.engines.model_manager import is_ready, model_path
 
@@ -242,6 +259,12 @@ def generate_local_images(
             images = list(getattr(result, "images", []) or [])
             if not images:
                 raise RuntimeError("SD1.5 没有返回图片。")
+            nsfw_flags = getattr(result, "nsfw_content_detected", None)
+            if nsfw_flags is not None and any(bool(f) for f in nsfw_flags):
+                _emit(progress_cb, 100, "生成结果未通过 SD1.5 安全审查，已拦截。")
+                raise content_safety.ContentBlockedError(
+                    f"第 {idx + 1} 张生成结果未通过模型本体内容审查（SD1.5 safety_checker），已拦截且未保存。"
+                )
             out_path = unique_image_path(out_dir, prompt, idx + 1)
             images[0].save(out_path, format="PNG")
             created.append(out_path)
@@ -258,6 +281,7 @@ def generate_local_images(
             "lcm": use_lcm,
             "seconds": elapsed,
             "mode": "offline",
+            "content_review": "prompt_rule+sd15_safety_checker" if _PIPELINE_FACTORY is None else str(prompt_review.get("mode", "rule")),
         }
     except CancelledError:
         for p in created:
@@ -364,6 +388,7 @@ def generate_online_images(
     prompt = (prompt or "").strip()
     if not prompt:
         raise ValueError("请先输入画面描述（提示词）。")
+    prompt_review = content_safety.ensure_prompt_allowed(prompt)
     count = max(1, min(4, int(count)))
     cfg = config or api_settings.load_service_config("image")
     preset = api_settings.get_provider("image", cfg.get("provider", "volcengine_ark"))
@@ -384,6 +409,7 @@ def generate_online_images(
     t0 = time.perf_counter()
     saved: list[str] = []
     created: list[Path] = []
+    output_review = "prompt_rule"
     base_seed = int(seed) if seed is not None and int(seed) >= 0 else int(time.time()) % (2**31)
     _emit(progress_cb, 3, "正在请求在线文生图服务…")
 
@@ -432,6 +458,23 @@ def generate_online_images(
             else:
                 raise ValueError(f"图片响应项缺少 url / b64_json：{str(item)[:200]}")
             check_cancel(cancel_event)
+            if content_safety.safety_model_files_ready():
+                try:
+                    from PIL import Image
+                    import io as _io
+
+                    with Image.open(_io.BytesIO(raw)) as _im:
+                        review = content_safety.review_images_if_available([_im.convert("RGB")])
+                    if review.get("available"):
+                        output_review = "sd15_safety_checker"
+                        if review.get("flagged_count", 0) > 0:
+                            raise content_safety.ContentBlockedError(
+                                f"第 {idx + 1} 张在线生成图片未通过模型本体内容审查（SD1.5 safety_checker），已拦截且未保存。"
+                            )
+                except content_safety.ContentBlockedError:
+                    raise
+                except Exception:  # noqa: BLE001
+                    pass
             out_path = _save_image_bytes(raw, unique_image_path(out_dir, prompt, idx + 1))
             created.append(out_path)
             saved.append(str(out_path))
@@ -444,6 +487,7 @@ def generate_online_images(
             "seconds": elapsed,
             "mode": "online",
             "provider": preset["id"],
+            "content_review": f"prompt_rule+{output_review}" if output_review != "prompt_rule" else "prompt_rule",
         }
     except CancelledError:
         for p in created:

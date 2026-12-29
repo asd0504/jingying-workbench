@@ -60,8 +60,8 @@ def test_registry_new_models_and_features() -> None:
     assert dm.feature_models("accelerator") == ["lcm-lora-sdv1-5"]
     assert dm.recommend_model("text2img") == "sd15-base"
     assert dm.recommend_model("video") == "wan21-t2v-1.3b"
-    assert len(dm.SD15_BASE_FILES) == 13
-    assert dm.model_size("sd15-base") > 2_000_000_000
+    assert len(dm.SD15_BASE_FILES) == 15
+    assert dm.model_size("sd15-base") > 2_600_000_000
     assert len(dm.WAN21_T2V_FILES) == 19
     assert dm.model_size("wan21-t2v-1.3b") > 28_000_000_000
     info = dm.model_info("wan21-t2v-1.3b")
@@ -109,11 +109,14 @@ def test_model_picker_dialog_states(qtbot, monkeypatch) -> None:
     qtbot.addWidget(dlg)
     try:
         assert dlg.selected_key() == "sd15-base"
-        assert dlg.use_btn.text() == "下载并使用"
-        assert dlg.use_btn.isEnabled()
-        assert "2.0 GB" in dlg.detail_label.text() or "GB" in dlg.detail_label.text()
+        assert dlg.use_btn.text() == "请先确认许可证"
+        assert dlg.use_btn.isEnabled() is False
+        assert "2.7 GB" in dlg.detail_label.text() or "GB" in dlg.detail_label.text()
         assert "CreativeML" in dlg.detail_label.text()
         assert "还需下载" in dlg.disk_label.text()
+        dlg.license_check.setChecked(True)
+        assert dlg.use_btn.text() == "下载并使用"
+        assert dlg.use_btn.isEnabled()
     finally:
         dlg.close()
 

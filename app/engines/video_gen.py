@@ -17,6 +17,7 @@ from pathlib import Path
 
 import httpx
 
+from app.engines import content_safety
 from app.engines.common import CancelledError
 
 LOCAL_VIDEO_MODEL_KEY = "wan21-t2v-1.3b"
@@ -240,6 +241,7 @@ def generate_local_video(
     prompt = (prompt or "").strip()
     if not prompt:
         raise ValueError("请先输入视频画面描述（提示词）。")
+    content_safety.ensure_prompt_allowed(prompt)
     from app.engines.model_manager import is_ready, model_path
 
     if _PIPELINE_FACTORY is None:
@@ -313,6 +315,20 @@ def generate_local_video(
         frames = list(getattr(result, "frames", [None])[0] or [])
         if not frames:
             raise RuntimeError("Wan 2.1 没有返回视频帧。")
+        content_review = "prompt_rule"
+        if _PIPELINE_FACTORY is None and content_safety.safety_model_files_ready():
+            try:
+                rev = content_safety.review_frames_if_available(frames)
+                if rev.get("available"):
+                    content_review = "prompt_rule+sd15_safety_checker"
+                    if int(rev.get("flagged_count", 0)) > 0:
+                        raise content_safety.ContentBlockedError(
+                            "生成视频帧未通过模型本体内容审查（SD1.5 safety_checker），已拦截且未保存。"
+                        )
+            except content_safety.ContentBlockedError:
+                raise
+            except Exception:  # noqa: BLE001
+                content_review = "prompt_rule"
         _emit(progress_cb, 88, f"采样完成，正在编码视频（{len(frames)} 帧）…")
 
         def encode_progress(done: int, total: int) -> None:
@@ -331,6 +347,7 @@ def generate_local_video(
             "frames": num_frames,
             "seconds": elapsed,
             "mode": "offline",
+            "content_review": content_review,
         }
     except CancelledError:
         try:
@@ -448,6 +465,7 @@ def generate_online_video(
     prompt = (prompt or "").strip()
     if not prompt:
         raise ValueError("请先输入视频画面描述（提示词）。")
+    content_safety.ensure_prompt_allowed(prompt)
     cfg = config or api_settings.load_service_config("video")
     preset = api_settings.get_provider("video", cfg.get("provider", "volcengine_ark"))
     if preset.get("reserved"):
@@ -570,4 +588,5 @@ def generate_online_video(
         "seconds": elapsed,
         "mode": "online",
         "remote_url": video_url,
+        "content_review": "prompt_rule+provider",
     }

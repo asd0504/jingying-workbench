@@ -733,3 +733,17 @@ tests/test_v060.py             v0.6.0 新增 5 例测试
 - 版本号统一 `0.8.0`（`pyproject.toml`、`app/__init__.py`、`app/mcp_server.py`）；导航 12 页（末尾新增「视频生成」「文生图」），主窗口关闭时统一 `shutdown()` 取消后台任务。
 - 测试：`tests/test_v080.py` 12 例，覆盖模型注册表/磁盘拦截/弹窗状态/服务配置/在线视频与文生图任务链路/离线假管线编码/双模式页面/API 服务卡片；全量 `64 passed, 8 skipped`（LaMa 模型按需未下载时依赖真实权重的 8 个用例自动跳过）。
 - 未实测：真实 Wan 2.1（约 27 GiB）与 SD1.5 权重下载/推理、真实火山方舟/OpenAI 云端调用；上述链路均通过注入假管线与 mock HTTP 验证。
+
+## 17. v0.8.1 模型安全审查与内容审查
+
+### 17.1 模型安全审查（`app/engines/model_security.py`）
+- 审查数据源：`scripts/download_models.py` 注册表（白名单 key、文件清单/大小/SHA256、许可证、仓库与镜像）。
+- 快审 `audit_model(key, deep=False)`：注册表白名单、许可证非空、清单路径无绝对路径/`..`/盘符、禁止可执行与脚本扩展名（`.exe/.dll/.bat/.ps1/.py` 等）、权重文件必须有 64 位 SHA256、下载源必须为白名单主机且 HTTPS、模型目录不得出现清单外可执行文件、本地已有文件大小核对。
+- 深审 `audit_model(key, deep=True)`：额外计算已有文件 SHA256；`.safetensors` 解析 8 字节长度 + JSON 头并检查 dtype/shape/data_offsets 不越界；`.pt/.pth/.bin/.ckpt/.pkl` 用 `pickletools.genops` 扫描 GLOBAL/INST/STACK_GLOBAL 操作码（ZIP 形式 Torch 权重会扫描内嵌 `*.pkl`），命中 `os/posix/nt/subprocess/builtins` 等危险模块或 `system/eval/exec/open/__import__` 等危险函数即判不通过；全程只读、不 import torch、不执行权重。
+- 下载门禁：`model_manager.download_model()` 在磁盘检查后调用快审，未通过直接抛错阻止下载；并要求 `license_acknowledged(key)`（QSettings `security/acceptedLicense/<key>` 存许可证 hash）。统一模型弹窗增加许可证复选框与安全审查结果；设置页每模型新增「安全审查」按钮与「安全审查全部模型（深度）」按钮，下载前弹出安全确认对话框。
+
+### 17.2 内容审查（`app/engines/content_safety.py`）
+- 提示词规则审查：NFKC 归一化、去零宽/分隔符后匹配四类词表（色情露骨、未成年人性内容、血腥暴力、违法/自伤），覆盖离线/在线文生图、本地/在线文生视频、AI 换装入口，命中抛 `ContentBlockedError`（`ValueError` 子类），在发送网络请求/加载模型前拦截。
+- 模型本体审查：`sd15-base` 文件清单新增 `safety_checker/config.json`（4723 B）、`safety_checker/model.fp16.safetensors`（608,018,440 B，SHA256 `08902f19...`），共 15 文件约 2.7 GB。`generate_local_images()` 通过 `StableDiffusionSafetyChecker.from_pretrained(safety_checker, variant="fp16")` 与 `CLIPImageProcessor` 注入 `StableDiffusionPipeline(..., requires_safety_checker=True)`；每张结果检查 `nsfw_content_detected`，任一为 True 则抛 `ContentBlockedError` 且不保存。
+- 独立复核：`ImageSafetyReviewer`（懒加载）可对图片/视频采样帧调用 `safety_checker(clip_input=..., images=...)`；在线文生图保存前、离线视频采样帧编码前、AI 换装成图返回前，若 `sd15-base` 审查文件就绪则复核并拦截，否则退回提示词规则并在结果 `content_review` 字段标注模式。
+- 测试：`tests/test_v081.py` 12 例；全量 `76 passed, 8 skipped`。真实安全审查权重未下载，未实测真实模型推理。

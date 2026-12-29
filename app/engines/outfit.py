@@ -17,6 +17,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
+from app.engines import content_safety
 from app.engines.common import CancelledError, ProgressFn
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -489,6 +490,7 @@ def inpaint_outfit(
     text = (user_text or "").strip()
     if not text:
         raise ValueError("请输入服装描述（例如：白色衬衫、黑色连衣裙）")
+    content_safety.ensure_prompt_allowed(text)
     if cancel_event is not None and cancel_event.is_set():
         raise CancelledError("已取消")
 
@@ -554,6 +556,21 @@ def inpaint_outfit(
             alpha3 = alpha[:, :, None]
             composed = rgb.astype(np.float32) * (1.0 - alpha3) + new_arr.astype(np.float32) * alpha3
             final = np.clip(composed, 0, 255).round().astype(np.uint8)
+            # 生成内容审查：SD1.5 safety_checker 就绪时复核最终成图
+            review_mode = "prompt_rule"
+            if content_safety.safety_model_files_ready():
+                try:
+                    rev = content_safety.review_images_if_available([Image.fromarray(final, mode="RGB")])
+                    if rev.get("available"):
+                        review_mode = "prompt_rule+sd15_safety_checker"
+                        if int(rev.get("flagged_count", 0)) > 0:
+                            raise content_safety.ContentBlockedError(
+                                "换装结果未通过模型本体内容审查（SD1.5 safety_checker），已拦截且未保存。"
+                            )
+                except content_safety.ContentBlockedError:
+                    raise
+                except Exception:  # noqa: BLE001
+                    review_mode = "prompt_rule"
             if progress_cb:
                 progress_cb(100, "换装完成")
             return {
@@ -564,6 +581,7 @@ def inpaint_outfit(
                 "size": (tw, th),
                 "model": key,
                 "lcm": bool(_PIPELINE_LCM_ACTIVE),
+                "content_review": review_mode,
             }
         except CancelledError:
             raise

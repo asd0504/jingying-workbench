@@ -81,9 +81,9 @@ MODEL_BLOCKS = [
     ),
     (
         "sd15-base",
-        "SD1.5 文生图基础模型（离线文生图）",
-        "标准 4 通道 UNet，FP16 约 2.1 GB；搭配可选 LCM-LoRA 可 4–8 步出图。",
-        "文生图",
+        "SD1.5 文生图基础模型（离线文生图 + 内容审查）",
+        "标准 4 通道 UNet，FP16 约 2.7 GB；含模型本体 safety_checker（约 580 MB）用于生成内容审查；搭配可选 LCM-LoRA 可 4–8 步出图。",
+        "文生图 / 内容审查",
     ),
     (
         "wan21-t2v-1.3b",
@@ -104,6 +104,7 @@ class SettingsPage(BaseTaskPage):
         self._download_key: str | None = None
         self._status_labels: dict[str, QLabel] = {}
         self._path_labels: dict[str, QLabel] = {}
+        self._security_labels: dict[str, QLabel] = {}
         self._action_buttons: list[QPushButton] = []
         self._update_result: dict | None = None
         self._build_ui()
@@ -191,6 +192,24 @@ class SettingsPage(BaseTaskPage):
         self.model_hint.setObjectName("hintLabel")
         self.model_hint.setWordWrap(True)
         left.body.addWidget(self.model_hint)
+
+        sec_row = QHBoxLayout()
+        sec_row.setSpacing(8)
+        self.security_all_btn = QPushButton("安全审查全部模型（深度）")
+        self.security_all_btn.setToolTip("逐一检查来源白名单、许可证、清单路径、SHA256、safetensors 头部与 pickle 危险操作码")
+        self.security_all_btn.clicked.connect(self._run_security_audit_all)
+        sec_row.addWidget(self.security_all_btn)
+        sec_row.addStretch(1)
+        left.body.addLayout(sec_row)
+        self.security_summary_label = QLabel(
+            "安全审查说明：模型仅允许来自 hf-mirror / huggingface / modelscope 白名单 HTTPS 源；"
+            "下载前必须确认许可证，下载与使用前会校验文件大小/SHA256，并静态扫描权重格式，不执行模型脚本。"
+        )
+        self.security_summary_label.setObjectName("hintLabel")
+        self.security_summary_label.setWordWrap(True)
+        self.security_summary_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        left.body.addWidget(self.security_summary_label)
+        self._action_buttons.append(self.security_all_btn)
 
         dir_row = QHBoxLayout()
         dir_row.setSpacing(8)
@@ -337,6 +356,10 @@ class SettingsPage(BaseTaskPage):
         status.setObjectName("infoLabel")
         status.setWordWrap(True)
         status.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        sec_lbl = QLabel("安全审查：检查中…")
+        sec_lbl.setObjectName("hintLabel")
+        sec_lbl.setWordWrap(True)
+        sec_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         path_lbl = QLabel("")
         path_lbl.setObjectName("statusLabel")
         path_lbl.setWordWrap(True)
@@ -352,20 +375,26 @@ class SettingsPage(BaseTaskPage):
         redownload_btn.clicked.connect(lambda checked=False, k=key: self._run_model_job(k, force=True))
         open_btn = QPushButton("打开位置")
         open_btn.clicked.connect(lambda checked=False, k=key: self._open_model_location(k))
+        security_btn = QPushButton("安全审查")
+        security_btn.setToolTip("对该模型执行深度安全审查（SHA256、safetensors 头校验、pickle 操作码扫描）")
+        security_btn.clicked.connect(lambda checked=False, k=key: self._run_security_audit(k))
         btn_row.addWidget(check_btn)
         btn_row.addWidget(redownload_btn)
+        btn_row.addWidget(security_btn)
         btn_row.addWidget(open_btn)
         btn_row.addStretch(1)
         lay.addWidget(title_lbl)
         lay.addWidget(desc_lbl)
         lay.addWidget(status)
+        lay.addWidget(sec_lbl)
         lay.addWidget(path_lbl)
         lay.addLayout(btn_row)
         parent_layout.body.addWidget(box)
         parent_layout.body.addWidget(self._divider())
         self._status_labels[key] = status
         self._path_labels[key] = path_lbl
-        self._action_buttons.extend([check_btn, redownload_btn, open_btn])
+        self._security_labels[key] = sec_lbl
+        self._action_buttons.extend([check_btn, redownload_btn, security_btn, open_btn])
 
     def _divider(self) -> QWidget:
         line = QWidget()
@@ -545,6 +574,18 @@ class SettingsPage(BaseTaskPage):
                 size_text = f"完整大小约 {format_gb(status['size'])}"
                 extra = " · 当前换装底座" if key == active_outfit else ""
                 path_lbl.setText(f"{size_text}{extra} · 路径：{status['path']}")
+            sec_lbl = self._security_labels.get(key)
+            if sec_lbl is not None:
+                try:
+                    from app.engines.model_security import audit_model
+
+                    sec = audit_model(key, deep=False)
+                    mark = {"passed": "✓ 通过", "warning": "⚠ 有提示", "blocked": "✗ 未通过"}.get(
+                        sec.get("verdict", ""), str(sec.get("verdict", ""))
+                    )
+                    sec_lbl.setText(f"安全审查：{mark}（点击「安全审查」执行完整 SHA256 与静态扫描）")
+                except Exception as exc:  # noqa: BLE001
+                    sec_lbl.setText(f"安全审查：检查失败：{exc}")
         self._refresh_env_label()
         self._refresh_outfit_selector()
         return statuses
@@ -563,9 +604,29 @@ class SettingsPage(BaseTaskPage):
         if self._busy:
             return
         from scripts.download_models import model_info
+        from app.engines.model_security import accept_license, audit_model, license_acknowledged
 
         self._download_key = key
-        name = model_info(key)["name"]
+        info = model_info(key)
+        name = info["name"]
+        sec = audit_model(key, deep=False)
+        if not sec.get("safe"):
+            QMessageBox.warning(self, "安全审查未通过", str(sec.get("detail", "")))
+            return
+        if not license_acknowledged(key):
+            ans = QMessageBox.question(
+                self,
+                "下载前安全确认",
+                f"模型：{name}\n许可证：{info.get('license', '见源仓库')}\n"
+                f"下载源：仅白名单 HTTPS 镜像（hf-mirror / huggingface / modelscope）\n"
+                f"安全审查：{sec.get('detail', '')}\n\n"
+                "下载前将校验文件大小与 SHA256，并对权重做静态格式扫描（不执行模型脚本）。是否同意许可证并继续？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+            accept_license(key)
 
         def job(progress, cancel):
             download_model(
@@ -580,6 +641,54 @@ class SettingsPage(BaseTaskPage):
             self.refresh_model_status(deep=False)
             self.outfit_page_defaults_changed()
             self._set_status(f"{name} 下载/校验完成，已可离线使用。")
+
+        self.start_job(job, done)
+
+    def _run_security_audit(self, key: str) -> None:
+        if self._busy:
+            return
+        from app.engines.model_security import audit_model, format_audit_report
+
+        name = model_status(key, deep=False).get("name", key)
+
+        def job(progress, _cancel):
+            progress(0, 0, f"正在安全审查 {name}…")
+            report = audit_model(key, deep=True)
+            return report
+
+        def done(report):
+            text = format_audit_report(report)
+            lbl = self._security_labels.get(key)
+            if lbl is not None:
+                lbl.setText(text.replace("\n", "；"))
+            self._set_status(text.replace("\n", " "))
+            QMessageBox.information(self, f"安全审查 · {name}", text)
+
+        self.start_job(job, done)
+
+    def _run_security_audit_all(self) -> None:
+        if self._busy:
+            return
+        from app.engines.model_security import audit_all
+
+        def job(progress, _cancel):
+            progress(0, 0, "正在安全审查全部模型（已下载文件会计算 SHA256，可能需要几分钟）…")
+            return audit_all(deep=True)
+
+        def done(reports):
+            lines: list[str] = []
+            for rep in reports:
+                mark = {"passed": "✓ 通过", "warning": "⚠ 有提示", "blocked": "✗ 未通过"}.get(
+                    rep.get("verdict", ""), str(rep.get("verdict", ""))
+                )
+                lines.append(f"{rep['name']}：{mark} · {rep['detail']}")
+                lbl = self._security_labels.get(rep["key"])
+                if lbl is not None:
+                    lbl.setText(f"安全审查：{mark} · {rep['detail']}")
+            text = "\n".join(lines)
+            self.security_summary_label.setText(text)
+            self._set_status("已完成全部模型的安全审查。")
+            QMessageBox.information(self, "模型安全审查结果", text)
 
         self.start_job(job, done)
 

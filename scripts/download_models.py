@@ -133,7 +133,7 @@ SDXL_INPAINT_FILES = [
     ),
 ]
 
-# SD1.5 基础文生图模型（标准 4 通道 UNet，FP16，仅英文提示词；不含 safety_checker 权重）
+# SD1.5 基础文生图模型（标准 4 通道 UNet，FP16，仅英文提示词；含模型本体 safety_checker 安全审查权重）
 SD15_BASE_FILES = [
     ("model_index.json", 541, ""),
     ("scheduler/scheduler_config.json", 308, ""),
@@ -148,6 +148,13 @@ SD15_BASE_FILES = [
     ("unet/diffusion_pytorch_model.fp16.safetensors", 1719125304, "c83908253f9a64d08c25fc90874c9c8aef9a329ce1ca5fb909d73b0c83d1ea21"),
     ("vae/config.json", 547, ""),
     ("vae/diffusion_pytorch_model.fp16.safetensors", 167335342, "4fbcf0ebe55a0984f5a5e00d8c4521d52359af7229bb4d81890039d2aa16dd7c"),
+    # 模型本体内容审查（SD1.5 safety_checker，约 580 MB；用于生成图片/视频帧的 NSFW 复核）
+    ("safety_checker/config.json", 4723, ""),
+    (
+        "safety_checker/model.fp16.safetensors",
+        608018440,
+        "08902f19b1cfebd7c989f152fc0507bef6898c706a91d666509383122324b511",
+    ),
 ]
 
 # Wan2.1 T2V-1.3B Diffusers 版（官方 fp32 分片，约 26.9 GiB；仅收录推理必需文件）
@@ -183,7 +190,8 @@ OPTIONAL_MODELS = {
         "variant": None,
         "min_tier": "low",
         "files": LCM_LORA_FILES,
-        "note": "SD1.5 4–8 步加速 LoRA，低显存显卡推荐（模型卡与许可证见源仓库）",
+        "note": "SD1.5 4–8 步加速 LoRA，低显存显卡推荐（OpenRAIL++-M，模型卡见源仓库）",
+        "license": "OpenRAIL++-M",
     },
     "realisticvision-inpaint": {
         "name": "RealisticVision V5.1 写实换装包",
@@ -193,7 +201,8 @@ OPTIONAL_MODELS = {
         "variant": None,
         "min_tier": "mid",
         "files": RV_INPAINT_FILES,
-        "note": "写实向 SD1.5 Inpainting（0.9B），中/高档可选（许可证见源仓库）",
+        "note": "写实向 SD1.5 Inpainting（0.9B），中/高档可选（CreativeML OpenRAIL-M）",
+        "license": "CreativeML OpenRAIL-M",
     },
     "sdxl-inpaint": {
         "name": "SDXL Inpainting 高质包（实验性）",

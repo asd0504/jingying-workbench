@@ -28,6 +28,14 @@ def _preserve_user_qsettings():
 
 
 @pytest.fixture(autouse=True)
+def _simulate_license_ack(monkeypatch):
+    """历史下载用例默认已确认模型许可证；安全审查专项用例不受此 fixture 影响（只测纯函数/UI）。"""
+    import app.engines.model_security as ms
+
+    monkeypatch.setattr(ms, "license_acknowledged", lambda key: True)
+
+
+@pytest.fixture(autouse=True)
 def _simulate_ready_watermark_model(monkeypatch):
     """历史 GUI 用例默认去水印模型已就绪；测试里不弹出文件选择/下载对话框（不改变磁盘模型）。"""
     import app.ui.main_window as mw

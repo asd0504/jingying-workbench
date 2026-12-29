@@ -11,6 +11,7 @@ import threading
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QHBoxLayout,
     QLabel,
@@ -34,6 +35,7 @@ from app.engines.model_manager import (
     selected_model_key,
     set_selected_model,
 )
+from app.engines.model_security import accept_license, audit_model, format_audit_report
 from app.runtime.gpu_profile import active_profile
 from app.ui.worker import Worker
 
@@ -92,6 +94,12 @@ class ModelPickerDialog(QDialog):
         self.disk_label.setObjectName("hintLabel")
         self.disk_label.setWordWrap(True)
         lay.addWidget(self.disk_label)
+
+        self.license_check = QCheckBox("我已阅读模型许可证与安全审查结果，并同意许可条款后再下载")
+        self.license_check.setChecked(False)
+        self.license_check.toggled.connect(lambda _checked: self._refresh_detail())
+        lay.addWidget(self.license_check)
+        self._license_key = ""
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
@@ -171,11 +179,22 @@ class ModelPickerDialog(QDialog):
         tier = self._profile.get("tier", "low")
         tier_label = self._profile.get("tier_label", "低档")
         ok_space, need, free = can_download_model(key)
+        sec = audit_model(key, deep=False)
+        if self._license_key != key:
+            self._license_key = key
+            self.license_check.blockSignals(True)
+            self.license_check.setChecked(False)
+            self.license_check.blockSignals(False)
+        self.license_check.setVisible(not st["ok"])
+        self.license_check.setText(
+            f"我已阅读并同意《{info.get('license', '见源仓库')}》许可证，并已知悉该模型的安全审查结果"
+        )
         lines = [
             f"名称：{info['name']}",
             f"用途与说明：{info.get('note', '')}",
             f"体积：{format_gb(st['size'])}（{st['file_count']} 个文件）　许可证：{info.get('license', '见源仓库')}",
             f"状态：{'已就绪，可直接使用' if st['ok'] else st.get('detail', '未下载')}",
+            format_audit_report(sec),
             f"保存位置：{model_path(key)}",
         ]
         if _tier_rank(info.get("min_tier", "low")) > _tier_rank(tier):
@@ -188,12 +207,23 @@ class ModelPickerDialog(QDialog):
             self.disk_label.setText(f"模型已就绪（磁盘剩余 {format_gb(free) if free >= 0 else '未知'}）。")
             self.use_btn.setText("使用此模型")
             self.use_btn.setEnabled(True)
+        elif not sec.get("safe"):
+            self.disk_label.setText(
+                f"该模型未通过安全审查，已禁止下载：{sec.get('detail', '未知原因')}"
+            )
+            self.use_btn.setText("安全审查未通过")
+            self.use_btn.setEnabled(False)
         elif ok_space:
             self.disk_label.setText(
                 f"还需下载约 {format_gb(need)}，模型目录磁盘剩余 {format_gb(free) if free >= 0 else '未知'}。"
+                "请勾选上方许可证确认后下载。"
             )
-            self.use_btn.setText("下载并使用")
-            self.use_btn.setEnabled(True)
+            if self.license_check.isChecked():
+                self.use_btn.setText("下载并使用")
+                self.use_btn.setEnabled(True)
+            else:
+                self.use_btn.setText("请先确认许可证")
+                self.use_btn.setEnabled(False)
         else:
             self.disk_label.setText(
                 f"磁盘空间不足：还需 {format_gb(need)}，当前仅剩 {format_gb(free)}。请清理磁盘或到「设置与模型」更换模型目录。"
@@ -226,6 +256,13 @@ class ModelPickerDialog(QDialog):
         self.accept()
 
     def _start_download(self, key: str) -> None:
+        sec = audit_model(key, deep=False)
+        if not sec.get("safe"):
+            QMessageBox.warning(self, "安全审查未通过", str(sec.get("detail", "")))
+            return
+        if not self.license_check.isChecked():
+            QMessageBox.warning(self, "需要确认许可证", "请先阅读并勾选同意模型许可证与安全审查结果后再下载。")
+            return
         ok_space, need, free = can_download_model(key)
         if not ok_space:
             QMessageBox.warning(
@@ -236,6 +273,7 @@ class ModelPickerDialog(QDialog):
             )
             return
         name = self._model_info(key)["name"]
+        accept_license(key)
         self._downloading_key = key
         self._cancel_event = threading.Event()
         self.progress_bar.setRange(0, 100)
