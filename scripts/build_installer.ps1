@@ -32,7 +32,8 @@ if (-not (Test-Path -LiteralPath $exe)) { throw "安装目录缺少 JingYing.exe
 # 更新器与清单缺失时自动补生成
 $updater = Join-Path $DistDir "_internal\tools\updater\JingYingUpdater.exe"
 if (-not (Test-Path -LiteralPath $updater)) {
-    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root "scripts\build_updater.ps1") -Output $updater
+    $winPs = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    & $winPs -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root "scripts\build_updater.ps1") -Output $updater
     if ($LASTEXITCODE -ne 0) { throw "生成更新器失败" }
 }
 $manifest = Join-Path $DistDir "file_manifest.json"

@@ -392,6 +392,10 @@ class BatchPage(QWidget):
         self.param_stack.setCurrentIndex(self._param_pages.get(wf.get("param_kind", "none"), 0))
         if wid == "hd":
             self.workflow_note.setText("按短边或倍率用 Lanczos 放大；图片输出原格式，视频输出 MP4（不包含 AI 超分）。")
+        elif wid == "ai_superres":
+            self.workflow_note.setText("AI 超分（Real-ESRGAN x4plus）：按上方目标尺寸推理放大，模型需先在设置页或快速高清页下载；输出后缀 _ai_hd。")
+        elif wid == "privacy_mask":
+            self.workflow_note.setText("隐私打码（自动人脸 + 敏感文字）：固定使用马赛克遮挡（块 16px、外扩 4px），模型需先按需下载 YuNet 与 RapidOCR；输出后缀 _privacy。")
         elif wid == "convert":
             self.workflow_note.setText("自动模式：图片→PNG、音频→MP3、视频→MP4、文稿→DOCX；源文件已是对应格式时自动换一个常用格式。")
         elif wid == "doc_clean":
@@ -405,21 +409,25 @@ class BatchPage(QWidget):
 
     def current_params(self) -> dict:
         wid = self.workflow_combo.currentData() or "hd"
-        if wid == "hd":
+        if wid in ("hd", "ai_superres"):
             target = self.b_hd_target.currentData()
             if target == "scale":
-                return {
+                data = {
                     "short_side": None,
                     "scale": float(self.b_hd_scale.value()),
                     "sharpen": self.b_hd_sharpen.isChecked(),
                     "crf": int(self.b_hd_crf.value()),
                 }
-            return {
-                "short_side": int(str(target).lstrip("s")),
-                "scale": None,
-                "sharpen": self.b_hd_sharpen.isChecked(),
-                "crf": int(self.b_hd_crf.value()),
-            }
+            else:
+                data = {
+                    "short_side": int(str(target).lstrip("s")),
+                    "scale": None,
+                    "sharpen": self.b_hd_sharpen.isChecked(),
+                    "crf": int(self.b_hd_crf.value()),
+                }
+            if wid == "ai_superres":
+                data["model_key"] = "real-esrgan-x4plus"
+            return data
         if wid == "convert":
             return {
                 "target_format": self.b_convert_format.currentData(),
@@ -628,7 +636,7 @@ class BatchPage(QWidget):
             self.workflow_combo.setCurrentIndex(idx)
             self.workflow_combo.blockSignals(False)
         self._sync_workflow_ui()
-        if workflow_id == "hd":
+        if workflow_id in ("hd", "ai_superres"):
             scale = params.get("scale")
             if scale not in (None, ""):
                 self.b_hd_target.setCurrentIndex(self.b_hd_target.findData("scale"))

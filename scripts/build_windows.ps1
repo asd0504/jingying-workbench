@@ -48,8 +48,39 @@ $argsList = @(
     "--hidden-import", "app.runtime.paths",
     "--hidden-import", "app.runtime.gpu_profile",
     "--hidden-import", "app.runtime.updater",
+    "--hidden-import", "app.engines.chat",
+    "--hidden-import", "app.engines.deploy",
+    "--hidden-import", "app.engines.github_integration",
+    "--hidden-import", "app.engines.model_catalog",
+    "--hidden-import", "app.engines.ocr",
+    "--hidden-import", "app.engines.privacy",
+    "--hidden-import", "app.engines.tracker",
+    "--hidden-import", "app.ui.pages.privacy_page",
+    "--hidden-import", "app.ui.ocr_dialog",
+    "--hidden-import", "rapidocr_onnxruntime",
+    "--hidden-import", "onnxruntime",
+    "--collect-all", "rapidocr_onnxruntime",
+    "--hidden-import", "app.runtime.housekeeping",
     "--collect-all", "diffusers",
     "--collect-all", "transformers",
+    "--exclude-module", "tkinter",
+    "--exclude-module", "matplotlib",
+    "--exclude-module", "IPython",
+    "--exclude-module", "notebook",
+    "--exclude-module", "pytest",
+    "--exclude-module", "_pytest",
+    "--exclude-module", "torchaudio",
+    "--exclude-module", "scipy",
+    "--exclude-module", "PySide6.QtWebEngineCore",
+    "--exclude-module", "PySide6.QtWebEngineWidgets",
+    "--exclude-module", "PySide6.QtQml",
+    "--exclude-module", "PySide6.QtQuick",
+    "--exclude-module", "PySide6.QtMultimedia",
+    "--exclude-module", "PySide6.QtSql",
+    "--exclude-module", "PySide6.QtTest",
+    "--exclude-module", "PySide6.QtPdf",
+    "--exclude-module", "PySide6.QtCharts",
+    "--exclude-module", "PySide6.QtDataVisualization",
     $mainPy
 )
 if ($Clean) {
@@ -88,9 +119,17 @@ if ((Test-Path -LiteralPath $internalModels) -and (-not $CopyModels)) {
     Write-Host "已移除构建目录中的模型文件（轻量本体模式；模型由应用内按需下载）"
 }
 
+# 裁剪运行期不需要的缓存、调试符号、torch 头文件/CMake/静态库，降低安装包与磁盘占用
+$pruneScript = Join-Path $Root "scripts\prune_dist.py"
+if (Test-Path -LiteralPath $pruneScript) {
+    & $Python $pruneScript $distDir
+    if ($LASTEXITCODE -ne 0) { throw "产物裁剪失败" }
+}
+
 # 编译应用内更新器
 $updaterOut = Join-Path $distDir "_internal\tools\updater\JingYingUpdater.exe"
-& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root "scripts\build_updater.ps1") -Output $updaterOut
+$winPs = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+& $winPs -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Root "scripts\build_updater.ps1") -Output $updaterOut
 if ($LASTEXITCODE -ne 0) { throw "更新器编译失败" }
 
 if ($CopyModels) {

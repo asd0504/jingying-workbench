@@ -50,7 +50,7 @@ def test_auto_target_and_gif_kind() -> None:
     assert auto_target_format("a.docx") == ".txt"
     assert auto_target_format("a.md") == ".docx"
     assert "hd_webp" in WORKFLOWS and "doc_html" in WORKFLOWS
-    assert len(WORKFLOWS) == 6
+    assert len(WORKFLOWS) == 8
 
 
 def test_gif_animated_convert_to_mp4(tmp_path: Path) -> None:
@@ -264,7 +264,7 @@ def test_settings_page_status_diagnostics_and_temp_dir(qtbot, tmp_path: Path, mo
     win.show()
     qtbot.wait(50)
     sp = win.settings_page
-    win.nav_buttons[8].click()
+    win.nav_buttons[12].click()
     assert "净影 · 设置与模型" in win.windowTitle()
     assert "需要处理" in sp._status_labels["lama"].text()
     assert "13" in sp._status_labels["sd15-inpaint"].text() or "缺失" in sp._status_labels["sd15-inpaint"].text()

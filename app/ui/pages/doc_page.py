@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QTabWidget,
+    QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
@@ -26,6 +27,7 @@ from app.engines.doc_clean import (
     clean_text,
     extract_document,
 )
+from app.engines.doc_diff import diff_documents
 from app.engines.image_ops import default_output_path
 from app.ui.pages.shared import MainCard, SideCard, header_block, open_in_explorer, path_label, section_label
 from app.ui.recent import add_recent
@@ -66,8 +68,13 @@ class DocCleanPage(QWidget):
         self.output_edit.setReadOnly(True)
         self.output_edit.setPlaceholderText("点击右侧「预览结果」或「净化并导出」后，这里显示净化后的文稿…")
         self.output_edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
+        self.diff_view = QTextBrowser()
+        self.diff_view.setOpenExternalLinks(False)
+        self.diff_view.setPlaceholderText("点击右侧「预览结果」后，这里显示原文与净化稿的差异高亮（红删绿增）…")
         self.tabs.addTab(self.input_edit, "原文 / 粘贴")
         self.tabs.addTab(self.output_edit, "净化结果")
+        self.tabs.addTab(self.diff_view, "差异高亮")
+        self._diff_html = ""
         left.body.addWidget(self.tabs, 1)
         self.stats_label = QLabel("")
         self.stats_label.setObjectName("statusLabel")
@@ -115,6 +122,11 @@ class DocCleanPage(QWidget):
         self.preview_btn.setObjectName("secondaryBtn")
         self.preview_btn.clicked.connect(self._on_preview)
         side.body.addWidget(self.preview_btn)
+        self.diff_btn = QPushButton("导出差异报告…")
+        self.diff_btn.setObjectName("toolBtn")
+        self.diff_btn.setToolTip("把原文与净化稿的差异高亮导出为 HTML 报告")
+        self.diff_btn.clicked.connect(self._on_export_diff)
+        side.body.addWidget(self.diff_btn)
         self.export_btn = QPushButton("净化并导出")
         self.export_btn.setObjectName("primaryBtn")
         self.export_btn.clicked.connect(self._on_export)
@@ -156,6 +168,8 @@ class DocCleanPage(QWidget):
         self.input_edit.setPlainText(info.raw_text)
         self.input_edit.blockSignals(False)
         self.output_edit.clear()
+        self.diff_view.clear()
+        self._diff_html = ""
         self._last_clean = None
         p = Path(path)
         default_fmt = "docx" if p.suffix.lower() == ".docx" else "txt"
@@ -177,6 +191,8 @@ class DocCleanPage(QWidget):
         any_option = self.fix_check.isChecked() or self.ai_check.isChecked()
         self.preview_btn.setEnabled(has_text and any_option)
         self.export_btn.setEnabled(has_text and any_option)
+        if hasattr(self, "diff_btn"):
+            self.diff_btn.setEnabled(has_text and any_option)
 
     def _compute_clean(self):
         raw = self.input_edit.toPlainText()
@@ -199,6 +215,10 @@ class DocCleanPage(QWidget):
             QMessageBox.warning(self, "净化失败", str(exc))
             return
         self.output_edit.setPlainText(result.text)
+        raw = self.input_edit.toPlainText()
+        diff = diff_documents(raw, result.text)
+        self._diff_html = diff.html
+        self.diff_view.setHtml(diff.html)
         self.tabs.setCurrentIndex(1)
         summary = result.summary_lines()
         lines = [f"净化完成：{len(result.blocks)} 段 / {len(result.text)} 字"]
@@ -209,6 +229,38 @@ class DocCleanPage(QWidget):
         if result.notes:
             lines.extend(result.notes)
         self.stats_label.setText("\n".join(lines))
+
+    def _on_export_diff(self) -> None:
+        try:
+            result = self._compute_clean()
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "导出差异报告失败", str(exc))
+            return
+        raw = self.input_edit.toPlainText()
+        diff = diff_documents(raw, result.text)
+        self._diff_html = diff.html
+        self.diff_view.setHtml(diff.html)
+        if self.input_path:
+            initial = Path(self.input_path).with_name(Path(self.input_path).stem + "_差异报告.html")
+        else:
+            initial = self.last_dir / "文稿_差异报告.html"
+        path, _ = QFileDialog.getSaveFileName(self, "导出差异报告", str(initial), "HTML 报告 (*.html)")
+        if not path:
+            return
+        out = Path(path)
+        if out.suffix.lower() != ".html":
+            out = out.with_suffix(".html")
+        try:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            tmp = out.with_name(f"{out.stem}.part{out.suffix}")
+            tmp.write_text(diff.html, encoding="utf-8")
+            os.replace(tmp, out)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "导出差异报告失败", str(exc))
+            return
+        self._last_output = str(out)
+        self.open_out_btn.setEnabled(True)
+        self.stats_label.setText("\n".join(["差异报告已导出：" + str(out)] + diff.summary_lines()))
 
     def _on_export(self) -> None:
         try:

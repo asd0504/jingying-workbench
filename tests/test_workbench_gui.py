@@ -24,9 +24,11 @@ def test_workbench_navigation(qtbot) -> None:
     qtbot.addWidget(window)
     window.show()
     qtbot.wait(100)
-    assert window.nav_buttons and len(window.nav_buttons) == 12
-    assert window.pages.count() == 12
-    titles = ["去水印", "快速高清", "格式转换", "分离音视频", "AI 换装", "文稿净化", "批量处理", "小组联动", "设置与模型", "API 与 MCP", "视频生成", "文生图"]
+    assert window.nav_buttons and len(window.nav_buttons) == 15
+    assert window.pages.count() == 15
+    titles = ["去水印", "快速高清", "格式转换", "分离音视频", "AI 换装", "文稿净化", "批量处理", "小组联动", "视频生成", "文生图", "对话助手", "模型部署", "设置与模型", "API 与 MCP", "隐私打码"]
+    # 懒加载：初始只实例化去水印页，其余为占位控件
+    assert window.pages.widget(1) is not None and not hasattr(window.pages.widget(1), "on_page_shown")
     for i, btn in enumerate(window.nav_buttons):
         qtbot.mouseClick(btn, Qt.MouseButton.LeftButton)
         assert window.pages.currentIndex() == i
@@ -39,10 +41,13 @@ def test_workbench_navigation(qtbot) -> None:
     assert window.doc_page is window.pages.widget(5)
     assert window.batch_page is window.pages.widget(6)
     assert window.group_page is window.pages.widget(7)
-    assert window.settings_page is window.pages.widget(8)
-    assert window.api_page is window.pages.widget(9)
-    assert window.video_page is window.pages.widget(10)
-    assert window.text2img_page is window.pages.widget(11)
+    assert window.video_page is window.pages.widget(8)
+    assert window.text2img_page is window.pages.widget(9)
+    assert window.chat_page is window.pages.widget(10)
+    assert window.deploy_page is window.pages.widget(11)
+    assert window.settings_page is window.pages.widget(12)
+    assert window.api_page is window.pages.widget(13)
+    assert window.privacy_page is window.pages.widget(14)
     window.close()
 
 
@@ -200,8 +205,8 @@ def test_gui_theme_switch_and_api_page(qtbot, tmp_path: Path, monkeypatch) -> No
 
         # API 页面：预设、保存配置（Key 不落盘）、MCP 自检
         api = window.api_page
-        window.nav_buttons[9].click()
-        assert window.pages.currentIndex() == 9
+        window.nav_buttons[13].click()
+        assert window.pages.currentIndex() == 13
         api.provider_combo.setCurrentIndex(1)
         assert "openai.com" in api.base_edit.text()
         api.base_edit.setText("https://example.com/v1")

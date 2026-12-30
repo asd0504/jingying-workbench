@@ -162,14 +162,28 @@ def _is_url(source: str) -> bool:
 
 
 def load_manifest_from_source(source: str | os.PathLike[str], timeout: int = 20) -> dict:
-    """读取清单；支持 https/http URL、file:// URL 与本地文件路径。"""
+    """读取清单；支持 https/http URL、file:// URL、本地文件路径与 github:owner/repo。"""
     src = str(source or "").strip()
     if not src:
         raise ValueError("未配置更新清单地址（HTTPS latest.json 或本地 latest.json 路径）")
+    auth_headers: dict[str, str] = {}
+    if src.startswith("github:") or "github.com/" in src.lower():
+        try:
+            from app.engines.github_integration import get_token, resolve_update_source
+
+            token = get_token()
+            src = resolve_update_source(src, token=token or None)
+            if token:
+                auth_headers["Authorization"] = f"Bearer {token}"
+        except ValueError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"无法从 GitHub Release 解析更新清单：{exc}") from exc
     parsed = urllib.parse.urlparse(src)
     scheme = parsed.scheme.lower()
     if scheme in ("http", "https"):
-        req = urllib.request.Request(src, headers={"User-Agent": "JingYing-updater/1.0"})
+        headers = {"User-Agent": "JingYing-updater/1.0", **auth_headers}
+        req = urllib.request.Request(src, headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read(_MAX_MANIFEST_BYTES + 1)
         if len(raw) > _MAX_MANIFEST_BYTES:

@@ -233,6 +233,91 @@ def open_raw_reader(path: str | os.PathLike[str], width: int, height: int) -> su
     return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=width * height * 3 * 4)
 
 
+def open_chunk_writer(
+    output_path: str | os.PathLike[str],
+    width: int,
+    height: int,
+    fps_str: str,
+    *,
+    crf: int = 18,
+    preset: str = "medium",
+) -> subprocess.Popen[bytes]:
+    """启动 ffmpeg 把 rawvideo 管道编码为无声视频分片（H.264 / yuv420p），用于断点续跑。"""
+    vf_args: list[str] = []
+    if width % 2 or height % 2:
+        vf_args = ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"]
+    cmd = [
+        find_ffmpeg(),
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "-s",
+        f"{width}x{height}",
+        "-r",
+        fps_str,
+        "-i",
+        "pipe:0",
+        "-an",
+        "-c:v",
+        "libx264",
+        "-preset",
+        preset,
+        "-crf",
+        str(int(crf)),
+        "-pix_fmt",
+        "yuv420p",
+        *vf_args,
+        str(output_path),
+    ]
+    return subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+
+def concat_chunks(
+    list_file: str | os.PathLike[str],
+    input_path: str | os.PathLike[str],
+    output_path: str | os.PathLike[str],
+    *,
+    has_audio: bool,
+    audio_codec: str = "",
+) -> None:
+    """拼接视频分片（-c:v copy）并从原视频合并音轨，输出到 output_path。"""
+    cmd = [
+        find_ffmpeg(),
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "concat",
+        "-safe",
+        "0",
+        "-i",
+        str(list_file),
+    ]
+    if has_audio:
+        cmd += ["-i", str(input_path)]
+    cmd += ["-map", "0:v:0"]
+    if has_audio:
+        cmd += ["-map", "1:a:0?"]
+        if str(audio_codec).lower() in ("aac", "mp3"):
+            cmd += ["-c:a", "copy"]
+        else:
+            cmd += ["-c:a", "aac", "-b:a", "192k"]
+        cmd += ["-shortest"]
+    else:
+        cmd += ["-an"]
+    cmd += ["-c:v", "copy", "-movflags", "+faststart", str(output_path)]
+    proc = subprocess.run(cmd, capture_output=True)
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise FFmpegError(f"分片拼接失败（{proc.returncode}）：{err[:400] or '未知错误'}")
+
+
 def open_raw_writer(
     input_path: str | os.PathLike[str],
     output_path: str | os.PathLike[str],

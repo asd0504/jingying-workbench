@@ -41,18 +41,32 @@
 
 模型调用约定（实测）：`torch.jit.load` 后调用 `model(image, mask)`；`image` 为 RGB float `[1,3,H,W]` 且**只做 `/255`、不做 ImageNet 归一化**，`mask` 为 `[1,1,H,W]` 的 0/1（1 表示待修复），输出为 `[1,3,H,W]` 的 `[0,1]` 图像。H/W 需补齐到 8 的倍数。
 
-## 后续计划（M3 去马赛克等，尚未下载）
+## 已接入的按需模型（v0.10.0 / v0.11.0，可能尚未下载，首次点击功能按需弹窗）
+
+| 模型包 key | 文件 / 约大小 | 用途 | 下载源 / 许可 |
+| --- | --- | --- | --- |
+| `real-esrgan-x4plus` | `RealESRGAN_x4plus.pth` ≈64 MiB | 快速高清 → AI 超分（写实质量） | lllyasviel/Annotators（hf-mirror/HF）/ BSD-3-Clause |
+| `real-esrgan-x4v3` | `realesr-general-x4v3.pth` ≈4.7 MiB | 快速高清 → AI 超分（轻量快速） | xinntao/Real-ESRGAN Release / BSD-3-Clause |
+| `yunet-face` | `face_detection_yunet_2023mar.onnx` 232,589 B | 隐私打码自动人脸检测 | OpenCV Zoo GitHub raw / Apache-2.0 |
+| `rapidocr-v4` | 目录 `rapidocr-v4/`（3 个 ONNX 共约 16.2 MiB） | OCR 自动选区、隐私打码敏感文字 | ModelScope `RapidAI/RapidOCR`（PP-OCRv4 mobile det/rec/cls）/ Apache-2.0 |
+
+```powershell
+.venv\Scripts\python.exe scripts\download_models.py --name real-esrgan-x4plus
+.venv\Scripts\python.exe scripts\download_models.py --name real-esrgan-x4v3
+.venv\Scripts\python.exe scripts\download_models.py --name yunet-face
+.venv\Scripts\python.exe scripts\download_models.py --name rapidocr-v4
+```
+
+## 后续计划（尚未接入）
 
 | 模型 | 约大小 | 用途 | 官方仓库（使用前核对许可） |
 | --- | --- | --- | --- |
 | ProPainter | 数百 MB | 视频时空修复（精细模式，6GB 需低分辨率/短 chunk） | `sczhou/ProPainter` |
-| Real-ESRGAN x4plus / general | ≈18~65 MB | 通用纹理超分/去块 | `xinntao/Real-ESRGAN` |
-| CodeFormer | ≈0.36 GB | 人脸修复（高保真生成） | `sczhou/CodeFormer` |
-| GFPGAN v1.4 | ≈0.35 GB | 人脸修复轻量备选 | `TencentARC/GFPGAN` |
-| RapidOCR（可选） | 数十 MB | OCR 文本水印候选 | `RapidAI/RapidOCR` |
+| CodeFormer | ≈0.36 GB | 去码修复 / 人脸修复（高保真生成，许可证待确认） | `sczhou/CodeFormer` |
+| GFPGAN v1.4 | ≈0.35 GB | 去码修复 / 人脸修复轻量备选（许可证待确认） | `TencentARC/GFPGAN` |
 
 注意：
-- 各模型许可不同（研究/非商用条款需逐一核对）；发布安装包默认不内置权重。
-- 开发期权重放本目录；安装后可放 `%LOCALAPPDATA%\JingYing\models` 或通过 `JINGYING_MODEL_DIR` 指定。
+- 各模型许可不同（研究/非商用条款需逐一核对）；发布安装包默认不内置任何模型权重（`rapidocr_onnxruntime` pip 包自带的 3 个 ONNX 模型在构建后由 `scripts/prune_dist.py` 裁剪，点击功能时再按需下载）。
+- 开发期权重放本目录；安装后可放 `%LOCALAPPDATA%\JingYing\models` 或通过 `JINGYING_MODEL_DIR` 指定；OCR 目录可用 `JINGYING_OCR_DIR` 覆盖，YuNet 可用 `JINGYING_YUNET_PATH` 覆盖。
 
 - 目录用法：`JINGYING_MODEL_DIR` 可覆盖默认模型目录；`JINGYING_LAMA_PATH` 可直接指定 LaMa 权重文件路径。

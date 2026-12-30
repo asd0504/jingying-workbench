@@ -1,6 +1,6 @@
 [project]
 name = "watermark-mosaic-studio"
-version = "0.8.2"
+version = "0.11.0"
 description = "净影 · 本地优先的图片/视频去水印与多模块桌面工作台"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -8,6 +8,8 @@ dependencies = [
   "PySide6>=6.8",
   "numpy>=1.26,<3",
   "opencv-python-headless>=4.10",
+  "rapidocr-onnxruntime>=1.4.4",
+  "onnxruntime>=1.20",
   "pillow>=10.4",
   "scipy>=1.13",
   "einops>=0.8",

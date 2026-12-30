@@ -11,7 +11,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QTimer
+from PySide6.QtCore import QSettings, Qt, QTimer, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -91,6 +92,30 @@ MODEL_BLOCKS = [
         "官方 Diffusers fp32 分片，约 26.9 GiB（含 T5 编码器）；6GB 显存靠逐层 offload 运行，耗时较长。",
         "视频生成",
     ),
+    (
+        "real-esrgan-x4plus",
+        "Real-ESRGAN x4plus（AI 超分 · 通用写实）",
+        "单文件约 64 MiB，BSD-3-Clause；细节与纹理增强更明显，4GB 显存自动使用小分块与 FP16，速度慢于 x4v3。",
+        "AI 超分",
+    ),
+    (
+        "real-esrgan-x4v3",
+        "Real-ESRGAN x4v3（AI 超分 · 轻量快速）",
+        "单文件约 4.7 MiB，BSD-3-Clause；通用轻量超分，速度快、显存占用低，适合 4–6GB 显存与批量处理。",
+        "AI 超分",
+    ),
+    (
+        "rapidocr-v4",
+        "RapidOCR PP-OCRv4（OCR 自动选区 / 隐私打码）",
+        "3 个 ONNX 模型约 16.2 MB，Apache-2.0；用于自动识别文字水印候选框与手机号/证件号等敏感文字，CPU 运行。",
+        "OCR / 隐私打码",
+    ),
+    (
+        "yunet-face",
+        "YuNet 人脸检测（隐私打码）",
+        "单文件约 227 KB，Apache-2.0（OpenCV Zoo）；用于隐私打码自动检测人脸，CPU 运行，按需下载。",
+        "隐私打码",
+    ),
 ]
 
 UPDATER_SETTINGS_KEY_URL = "updateManifestUrl"
@@ -112,6 +137,7 @@ class SettingsPage(BaseTaskPage):
         self._refresh_profile_section()
         self._refresh_outfit_selector()
         self._refresh_update_controls()
+        self._refresh_github_state()
         if getattr(sys, "frozen", False):
             QTimer.singleShot(2500, self.maybe_auto_check)
 
@@ -153,9 +179,15 @@ class SettingsPage(BaseTaskPage):
         self.gpu_profile_combo.setToolTip("默认按实际显存自动分档；也可手动覆盖（OOM 时引擎仍会自动降分辨率）")
         for label, value in [
             ("自动（按显卡检测）", "auto"),
-            ("低档（≤ 4.5 GB）", "low"),
-            ("中档（5–7.5 GB）", "mid"),
-            ("高档（≥ 8 GB）", "high"),
+            ("4GB 档（≤ 4.5 GB）", "v4"),
+            ("6GB 档（5–7.5 GB）", "v6"),
+            ("8GB 档（7.5–10.5 GB）", "v8"),
+            ("12GB 档（10.5–13.5 GB）", "v12"),
+            ("16GB 档（13.5–20 GB）", "v16"),
+            ("24GB+ 档（> 20 GB）", "v24"),
+            ("低档（旧版兼容）", "low"),
+            ("中档（旧版兼容）", "mid"),
+            ("高档（旧版兼容）", "high"),
         ]:
             self.gpu_profile_combo.addItem(label, value)
         self.gpu_profile_combo.currentIndexChanged.connect(self._on_profile_changed)
@@ -273,9 +305,9 @@ class SettingsPage(BaseTaskPage):
         side.body.addSpacing(4)
         side.body.addWidget(section_label("软件更新"))
         self.update_url_edit = QLineEdit(self._saved_update_url())
-        self.update_url_edit.setPlaceholderText("https://…/latest.json 或本地 latest.json 路径")
+        self.update_url_edit.setPlaceholderText("https://…/latest.json、本地路径，或 github:owner/repo")
         self.update_url_edit.setToolTip(
-            "通用方案：可配置任意 HTTPS 更新清单，或本机/内网共享的 latest.json（离线清单）。"
+            "通用方案：可配置任意 HTTPS 更新清单、本机/内网 latest.json，或 github:owner/repo（读取 Release 中的 latest.json）。"
         )
         side.body.addWidget(self.update_url_edit)
         upd_row = QHBoxLayout()
@@ -302,6 +334,55 @@ class SettingsPage(BaseTaskPage):
         self.update_install_btn.setEnabled(False)
         self.update_install_btn.clicked.connect(self._on_install_update)
         side.body.addWidget(self.update_install_btn)
+
+        side.body.addSpacing(4)
+        side.body.addWidget(section_label("GitHub 接入"))
+        self.github_client_id_edit = QLineEdit("")
+        self.github_client_id_edit.setPlaceholderText("GitHub OAuth App Client ID（Device Flow 不需要 secret）")
+        side.body.addWidget(self.github_client_id_edit)
+        self.github_repo_edit = QLineEdit("")
+        self.github_repo_edit.setPlaceholderText("owner/repo（例如 yourname/jingying-releases）")
+        side.body.addWidget(self.github_repo_edit)
+        gh_row = QHBoxLayout()
+        gh_row.setSpacing(6)
+        self.github_login_btn = QPushButton("登录 GitHub")
+        self.github_login_btn.setObjectName("primaryBtn")
+        self.github_login_btn.clicked.connect(self._on_github_login)
+        self.github_check_btn = QPushButton("检查 Releases")
+        self.github_check_btn.clicked.connect(self._on_github_check)
+        gh_row.addWidget(self.github_login_btn)
+        gh_row.addWidget(self.github_check_btn)
+        side.body.addLayout(gh_row)
+        gh_row2 = QHBoxLayout()
+        gh_row2.setSpacing(6)
+        self.github_use_btn = QPushButton("设为更新源")
+        self.github_use_btn.clicked.connect(self._on_github_use_release)
+        self.github_clear_btn = QPushButton("退出登录")
+        self.github_clear_btn.setObjectName("dangerBtn")
+        self.github_clear_btn.clicked.connect(self._on_github_clear)
+        gh_row2.addWidget(self.github_use_btn)
+        gh_row2.addWidget(self.github_clear_btn)
+        side.body.addLayout(gh_row2)
+        self.github_status_label = QLabel("GitHub 未登录。Device Flow 只需在浏览器输入验证码，Token 保存到 Windows 凭据管理器。")
+        self.github_status_label.setObjectName("hintLabel")
+        self.github_status_label.setWordWrap(True)
+        self.github_status_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        side.body.addWidget(self.github_status_label)
+        self._github_release: dict | None = None
+
+        side.body.addSpacing(4)
+        side.body.addWidget(section_label("存储与缓存"))
+        from app.runtime import housekeeping as _hk
+
+        self.storage_label = QLabel(_hk.storage_summary_text())
+        self.storage_label.setObjectName("hintLabel")
+        self.storage_label.setWordWrap(True)
+        self.storage_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        side.body.addWidget(self.storage_label)
+        self.cleanup_cache_btn = QPushButton("清理旧更新与残留缓存")
+        self.cleanup_cache_btn.setToolTip("只清理 %LOCALAPPDATA%\\JingYing 下的旧更新暂存、旧备份与模型目录中未完成的 .part 分片；不删除已安装模型")
+        self.cleanup_cache_btn.clicked.connect(self._on_cleanup_cache)
+        side.body.addWidget(self.cleanup_cache_btn)
 
         side.body.addSpacing(4)
         side.body.addWidget(section_label("诊断与日志"))
@@ -339,6 +420,11 @@ class SettingsPage(BaseTaskPage):
                 self.update_save_btn,
                 self.update_check_btn,
                 self.update_install_btn,
+                self.cleanup_cache_btn,
+                self.github_login_btn,
+                self.github_check_btn,
+                self.github_use_btn,
+                self.github_clear_btn,
             ]
         )
 
@@ -430,11 +516,15 @@ class SettingsPage(BaseTaskPage):
         p = active_profile()
         lines = [
             f"当前设备：{p['name']} · {p['vram_gb']:.1f} GB" + ("（CUDA）" if p["cuda"] else "（CPU）"),
-            f"生效档位：{p['tier_label']}档（{p['tier_range']}） · LaMa 长边 {p['lama_max_side']} · 换装 {p['outfit_max_side']}px / {p['outfit_steps']} 步",
-            "说明：" + "；".join(p["notes"]),
+            f"显存档位：{p.get('vram_label', '4GB 档')}（{p.get('vram_range', p.get('tier_range', ''))}） · 引擎档位：{p['tier_label']}档（{p['tier_range']}）",
+            f"参数：LaMa 长边 {p['lama_max_side']} · 换装 {p['outfit_max_side']}px / {p['outfit_steps']} 步",
+            "说明：" + "；".join(p["notes"][-2:]),
         ]
         rec = "、".join(p["recommended_models"])
-        lines.append(f"推荐模型包：{rec}")
+        lines.append(f"内置推荐模型包：{rec}")
+        cat = p.get("recommended_catalog", {})
+        if cat:
+            lines.append(f"{p.get('vram_label', '')}目录推荐：图像 {' / '.join(cat.get('image', [])[:2])} · 视频 {' / '.join(cat.get('video', [])[:2])} · 对话 {' / '.join(cat.get('chat', [])[:2])}")
         if not p.get("supports_sdxl"):
             lines.append("SDXL 高质包：当前设备不满足（需要 CUDA 且 ≥8GB 显存），不建议下载。")
         self.gpu_profile_label.setText("\n".join(lines))
@@ -879,6 +969,152 @@ class SettingsPage(BaseTaskPage):
             self.update_url_edit.setText(source)
         self._on_check_update(silent=True)
 
+    # ---------------- GitHub 接入 ----------------
+    def _refresh_github_state(self) -> None:
+        from app.engines import github_integration as gh
+
+        cid = gh.saved_client_id()
+        if cid and not self.github_client_id_edit.text().strip():
+            self.github_client_id_edit.setText(cid)
+        repo = str(QSettings(ORG, APP).value("github/repo", "") or "").strip()
+        if not repo and self.update_url_edit.text().strip().startswith("github:"):
+            repo = self.update_url_edit.text().strip()[len("github:"):]
+        if repo and not self.github_repo_edit.text().strip():
+            self.github_repo_edit.setText(repo)
+        token = gh.get_token()
+        if token:
+            try:
+                user = gh.get_authenticated_user(token)
+                self.github_status_label.setText(
+                    f"已登录 GitHub：{user.get('login') or '未知用户'} · Token：{gh.mask_token(token)}"
+                )
+            except Exception as exc:  # noqa: BLE001
+                self.github_status_label.setText(
+                    f"已保存 GitHub Token（{gh.mask_token(token)}），但校验失败：{exc}"
+                )
+        else:
+            self.github_status_label.setText(
+                "GitHub 未登录。Device Flow 只需在浏览器输入验证码，Token 保存到 Windows 凭据管理器。"
+            )
+
+    def _on_github_login(self) -> None:
+        if self._busy:
+            return
+        from app.engines import github_integration as gh
+
+        cid = self.github_client_id_edit.text().strip() or gh.saved_client_id()
+        if not cid:
+            self.github_status_label.setText("请先填写 GitHub OAuth App Client ID（或设置 JINGYING_GITHUB_CLIENT_ID）。")
+            self._set_status("缺少 GitHub Client ID。")
+            return
+        gh.save_client_id(cid)
+        try:
+            flow = gh.start_device_flow(cid)
+        except Exception as exc:  # noqa: BLE001
+            self.github_status_label.setText(f"获取设备码失败：{exc}")
+            self._set_status(f"GitHub 登录失败：{exc}")
+            return
+        code = str(flow.get("user_code", ""))
+        uri = str(flow.get("verification_uri") or "https://github.com/login/device")
+        try:
+            QApplication.clipboard().setText(code)
+        except Exception:  # noqa: BLE001
+            pass
+        QDesktopServices.openUrl(QUrl(uri))
+        self.github_status_label.setText(
+            f"浏览器已打开 {uri}，请输入验证码：{code}（已复制到剪贴板），正在等待授权…"
+        )
+        self._set_status("等待 GitHub 浏览器授权…")
+
+        def job(progress, cancel):
+            progress(0, 0, "等待 GitHub 授权…")
+            return gh.wait_for_token(cid, flow, cancel_event=cancel)
+
+        def done(token):
+            ok = gh.save_token(str(token))
+            try:
+                user = gh.get_authenticated_user(str(token))
+                name = user.get("login") or "GitHub 用户"
+            except Exception:  # noqa: BLE001
+                name = "GitHub 用户"
+            suffix = "" if ok else "（Token 未能写入凭据管理器，仅本次会话有效）"
+            self.github_status_label.setText(
+                f"已登录 GitHub：{name} · Token：{gh.mask_token(str(token))}{suffix}"
+            )
+            self._set_status("GitHub 登录成功。")
+
+        self.start_job(job, done)
+
+    def _on_github_check(self) -> None:
+        if self._busy:
+            return
+        from app.engines import github_integration as gh
+
+        source = self.github_repo_edit.text().strip() or self.update_url_edit.text().strip()
+        if not source:
+            self.github_status_label.setText("请先填写 owner/repo 或 github:owner/repo。")
+            return
+        if not source.startswith("github:") and "/" in source and "github.com" not in source:
+            source = "github:" + source
+        try:
+            owner, repo = gh.parse_repo_source(source)
+        except Exception as exc:  # noqa: BLE001
+            self.github_status_label.setText(f"仓库格式不正确：{exc}")
+            return
+        QSettings(ORG, APP).setValue("github/repo", f"{owner}/{repo}")
+        QSettings(ORG, APP).sync()
+
+        def job(progress, cancel):
+            progress(0, 0, "正在查询 GitHub Releases…")
+            return gh.release_summary(f"{owner}/{repo}")
+
+        def done(info):
+            self._github_release = info
+            notes = (info.get("notes") or "").strip().replace("\n", " ")[:180]
+            assets = len(info.get("assets") or [])
+            msg = f"仓库 {owner}/{repo} 最新 Release：{info.get('tag') or info.get('version')}（{assets} 个资产）"
+            if notes:
+                msg += f" · {notes}"
+            self.github_status_label.setText(msg)
+            self._set_status("GitHub Release 查询完成。")
+
+        self.start_job(job, done)
+
+    def _on_github_use_release(self) -> None:
+        from app.engines import github_integration as gh
+
+        source = self.github_repo_edit.text().strip() or self.update_url_edit.text().strip()
+        try:
+            owner, repo = gh.parse_repo_source(source)
+        except Exception as exc:  # noqa: BLE001
+            self.github_status_label.setText(f"仓库格式不正确：{exc}")
+            return
+        url = f"github:{owner}/{repo}"
+        self.update_url_edit.setText(url)
+        QSettings(ORG, APP).setValue("github/repo", f"{owner}/{repo}")
+        QSettings(ORG, APP).sync()
+        self._on_save_update_url()
+        self.github_status_label.setText(
+            f"更新源已设为 {url}：检查更新时会读取该仓库 Release 中的 latest.json。"
+        )
+
+    def _on_github_clear(self) -> None:
+        from app.engines import github_integration as gh
+
+        gh.clear_token()
+        self._github_release = None
+        self.github_status_label.setText("已退出 GitHub 登录并清除本地 Token。")
+        self._set_status("GitHub Token 已清除。")
+
+    # ---------------- 存储与缓存 ----------------
+    def _on_cleanup_cache(self) -> None:
+        from app.runtime import housekeeping
+
+        res = housekeeping.cleanup_cache()
+        self.storage_label.setText(housekeeping.storage_summary_text())
+        msg = f"已清理 {res['removed_count']} 项，释放 {res['freed_text']}（未触碰已安装模型与 outputs）。"
+        self._set_status(msg)
+
     # ---------------- 临时目录 / 诊断 ----------------
     def _pick_temp_dir(self) -> None:
         folder = QFileDialog.getExistingDirectory(
@@ -937,14 +1173,25 @@ class SettingsPage(BaseTaskPage):
             f"Python：{sys.version.split()[0]}（{sys.executable}）",
             f"冻结版：{'是' if getattr(sys, 'frozen', False) else '否'}",
             f"设备：{device_summary()}",
-            f"显卡档位：{prof['tier_label']}（{prof['tier_range']}，override={prof.get('override', 'auto')}）",
+            f"显卡档位：{prof.get('vram_label', '')}（{prof.get('vram_range', '')}，override={prof.get('override', 'auto')}）",
+            f"引擎档位：{prof['tier_label']}（{prof['tier_range']}）",
             f"档位参数：LaMa 长边 {prof['lama_max_side']}，换装 {prof['outfit_max_side']}px / {prof['outfit_steps']} 步，SDXL={'可用' if prof.get('supports_sdxl') else '不可用'}",
             f"当前换装模型：{outfit_model_key()}",
             f"FFmpeg：{ffmpeg_text}",
             f"临时目录：{self.current_temp_dir()}",
             f"模型目录：{models_dir()}",
             f"更新清单：{self.update_source() or '未配置'}",
+            "GitHub：" + ("已登录" if __import__("app.engines.github_integration", fromlist=["get_token"]).get_token() else "未登录"),
         ]
+        try:
+            from app.engines import deploy as _deploy
+            from app.runtime import housekeeping as _hk
+
+            for be in _deploy.backend_status_all(timeout=0.3):
+                lines.append(f"外部后端 [{be['name']}]：{'已就绪' if be.get('installed') else '未配置'} · {be.get('detail', '')}")
+            lines.append("存储占用：" + _hk.storage_summary_text().replace("\n", "；"))
+        except Exception as exc:  # noqa: BLE001
+            lines.append(f"外部后端/存储统计失败：{exc}")
         for status in model_status_all(deep=False):
             lines.append(
                 f"模型 [{status['name']}]：{'就绪' if status['ok'] else '未就绪'} · {status['detail']} · {status['path']}"

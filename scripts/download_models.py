@@ -32,6 +32,34 @@ MODELS = {
         ],
         "note": "LaMa big-lama TorchScript（Apache-2.0，模型卡见源仓库）",
     },
+    "real-esrgan-x4plus": {
+        "filename": "RealESRGAN_x4plus.pth",
+        "size": 67040989,
+        "sha256": "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1",
+        "urls": [
+            "https://hf-mirror.com/lllyasviel/Annotators/resolve/main/RealESRGAN_x4plus.pth",
+            "https://huggingface.co/lllyasviel/Annotators/resolve/main/RealESRGAN_x4plus.pth",
+        ],
+        "note": "Real-ESRGAN x4plus 照片/写实 4× 超分（BSD-3-Clause，经镜像分发，SHA256 已核对）",
+    },
+    "real-esrgan-x4v3": {
+        "filename": "realesr-general-x4v3.pth",
+        "size": 4885111,
+        "sha256": "8dc7edb9ac80ccdc30c3a5dca6616509367f05fbc184ad95b731f05bece96292",
+        "urls": [
+            "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/realesr-general-x4v3.pth",
+        ],
+        "note": "Real-ESRGAN general x4v3 轻量 4× 超分（BSD-3-Clause，官方 Release，SHA256 已核对）",
+    },
+    "yunet-face": {
+        "filename": "face_detection_yunet_2023mar.onnx",
+        "size": 232589,
+        "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+        "urls": [
+            "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+        ],
+        "note": "OpenCV YuNet 人脸检测 ONNX（Apache-2.0，OpenCV Zoo，约 227 KB，SHA256 已核对）",
+    },
 }
 
 # SD1.5 Inpainting FP16（不含 safety_checker，节省约 608MB 与显存），来源 ModelScope 镜像
@@ -180,6 +208,25 @@ WAN21_T2V_FILES = [
     ("vae/diffusion_pytorch_model.safetensors", 507591892, "d6e524b3fffede1787a74e81b30976dce5400c4439ba64222168e607ed19e793"),
 ]
 
+# RapidOCR PP-OCRv4 中英文 OCR 模型（3 个 ONNX，按需下载；总计约 16.2 MB）
+RAPIDOCR_FILES = [
+    (
+        "ch_PP-OCRv4_det_infer.onnx",
+        4745517,
+        "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9",
+    ),
+    (
+        "ch_PP-OCRv4_rec_infer.onnx",
+        10857958,
+        "48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b",
+    ),
+    (
+        "ch_ppocr_mobile_v2.0_cls_infer.onnx",
+        585532,
+        "e47acedf663230f8863ff1ab0e64dd2d82b838fceb5957146dab185a89d6215c",
+    ),
+]
+
 # 可选模型包描述；供 model_manager / 设置页 / 下载脚本共用。
 OPTIONAL_MODELS = {
     "lcm-lora-sdv1-5": {
@@ -237,18 +284,33 @@ OPTIONAL_MODELS = {
         "note": "离线首版文生视频（480p / 5 秒 / 16fps / 无声）；官方 fp32 分片约 26.9 GiB（含 T5 编码器），6GB 显存靠 offload 运行，耗时较长（Apache-2.0）。",
         "license": "Apache-2.0",
     },
+    "rapidocr-v4": {
+        "name": "RapidOCR PP-OCRv4 中英文 OCR",
+        "dirname": "rapidocr-v4",
+        "category": "ocr",
+        "repo": "RapidAI/RapidOCR",
+        "variant": None,
+        "min_tier": "low",
+        "files": RAPIDOCR_FILES,
+        "note": "PP-OCRv4 轻量检测/识别/方向分类 3 个 ONNX 模型，约 16.2 MB；用于 OCR 自动选区与隐私打码的敏感文字识别，CPU 运行，不随安装包分发（Apache-2.0）。",
+        "license": "Apache-2.0",
+    },
 }
 
 OUTFIT_MODEL_KEYS = ["sd15-inpaint", "realisticvision-inpaint", "sdxl-inpaint"]
 CORE_MODEL_KEYS = ["lama", "sd15-inpaint"]
 ALL_MODEL_KEYS = [
     "lama",
+    "real-esrgan-x4plus",
+    "real-esrgan-x4v3",
+    "yunet-face",
     "sd15-inpaint",
     "lcm-lora-sdv1-5",
     "realisticvision-inpaint",
     "sdxl-inpaint",
     "sd15-base",
     "wan21-t2v-1.3b",
+    "rapidocr-v4",
 ]
 
 # 各功能模块可选模型（弹窗与页面共用）；顺序即推荐优先级
@@ -259,6 +321,10 @@ FEATURE_MODELS: dict[str, list[str]] = {
     "text2img": ["sd15-base"],
     "accelerator": ["lcm-lora-sdv1-5"],
     "outfit": ["sd15-inpaint", "realisticvision-inpaint", "sdxl-inpaint"],
+    "superres": ["real-esrgan-x4plus", "real-esrgan-x4v3"],
+    "ocr": ["rapidocr-v4"],
+    "face": ["yunet-face"],
+    "privacy": ["yunet-face", "rapidocr-v4"],
 }
 FEATURE_TITLES: dict[str, str] = {
     "watermark": "去水印",
@@ -267,6 +333,10 @@ FEATURE_TITLES: dict[str, str] = {
     "text2img": "文生图",
     "accelerator": "LCM-LoRA 加速包",
     "outfit": "AI 换装",
+    "superres": "AI 超分",
+    "ocr": "OCR 自动选区",
+    "face": "人脸检测",
+    "privacy": "隐私打码（人脸 / 敏感文字识别）",
 }
 
 
@@ -323,10 +393,17 @@ def sd15_urls(rel_path: str) -> list[str]:
 
 
 def urls_for_model(key: str, rel_path: str) -> list[str]:
-    if key == "lama":
-        return list(MODELS["lama"]["urls"])
+    if key in MODELS:
+        return list(MODELS[key]["urls"])
     if key == "sd15-inpaint":
         return sd15_urls(rel_path)
+    if key == "rapidocr-v4":
+        from urllib.parse import quote
+
+        q = quote(f"onnx/PP-OCRv4/{'det' if rel_path.startswith('ch_PP-OCRv4_det') else 'rec' if rel_path.startswith('ch_PP-OCRv4_rec') else 'cls'}/{rel_path.replace('_infer', '_mobile') if rel_path != 'ch_ppocr_mobile_v2.0_cls_infer.onnx' else 'ch_ppocr_mobile_v2.0_cls_mobile.onnx'}", safe="")
+        return [
+            f"https://www.modelscope.cn/api/v1/models/RapidAI/RapidOCR/repo?Revision=master&FilePath={q}",
+        ]
     if key in OPTIONAL_MODELS:
         return hf_urls(OPTIONAL_MODELS[key]["repo"], rel_path)
     raise ValueError(f"未知模型：{key}")
@@ -334,8 +411,8 @@ def urls_for_model(key: str, rel_path: str) -> list[str]:
 
 def model_files(key: str) -> list[tuple[str, int, str]]:
     """返回 [(相对路径, 字节数, SHA256 或空串)]。"""
-    if key == "lama":
-        spec = MODELS["lama"]
+    if key in MODELS:
+        spec = MODELS[key]
         return [(spec["filename"], spec["size"], spec["sha256"])]
     if key == "sd15-inpaint":
         return list(SD15_INPAINT_FILES)
@@ -350,22 +427,28 @@ def model_size(key: str) -> int:
 
 def model_info(key: str) -> dict:
     """统一的模型元数据（供状态检查/设置页使用）。"""
-    if key == "lama":
-        spec = MODELS["lama"]
+    if key in MODELS:
+        spec = MODELS[key]
+        extra = {
+            "lama": ("LaMa 去水印模型", "watermark", "Apache-2.0"),
+            "real-esrgan-x4plus": ("Real-ESRGAN x4plus AI 超分", "superres", "BSD-3-Clause"),
+            "real-esrgan-x4v3": ("Real-ESRGAN general x4v3 AI 超分", "superres", "BSD-3-Clause"),
+            "yunet-face": ("YuNet 人脸检测", "privacy", "Apache-2.0"),
+        }[key]
         return {
-            "key": "lama",
-            "name": "LaMa 去水印模型",
+            "key": key,
+            "name": extra[0],
             "layout": "file",
             "filename": spec["filename"],
             "dirname": "",
-            "category": "watermark",
-            "optional": False,
+            "category": extra[1],
+            "optional": key != "lama",
             "min_tier": "low",
             "variant": None,
             "size": spec["size"],
             "file_count": 1,
             "note": spec.get("note", ""),
-            "license": "Apache-2.0",
+            "license": extra[2],
         }
     if key == "sd15-inpaint":
         return {
@@ -606,7 +689,7 @@ def main() -> int:
 
 
 def key_is_file_model(key: str) -> bool:
-    return key == "lama"
+    return key in MODELS
 
 
 if __name__ == "__main__":

@@ -25,6 +25,8 @@ ALLOWED_SOURCE_HOSTS = {
     "huggingface.co",
     "www.modelscope.cn",
     "modelscope.cn",
+    # 官方 GitHub Release（目前仅用于 Real-ESRGAN 官方权重；重定向目标也需为 HTTPS）
+    "github.com",
 }
 
 # 模型目录中绝不应出现的可执行/脚本扩展名

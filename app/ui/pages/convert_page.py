@@ -110,13 +110,21 @@ class ConvertPage(BaseTaskPage):
         self.open_out_btn.setEnabled(False)
         self.open_out_btn.clicked.connect(self._open_output)
         side.body.addWidget(self.open_out_btn)
+        self.compare_btn = QPushButton("前后对比…")
+        self.compare_btn.setObjectName("toolBtn")
+        self.compare_btn.setToolTip("转换前后对比（图片 / 视频首帧）")
+        self.compare_btn.setEnabled(False)
+        self.compare_btn.clicked.connect(self._on_open_compare)
+        side.body.addWidget(self.compare_btn)
         self.progress_bar = self.make_progress_bar()
         side.body.addWidget(self.progress_bar)
         side.body.addLayout(self.make_status_area())
         side.body.addStretch(1)
 
     def controls_for_busy(self) -> list:
-        return [self.open_btn, self.format_combo, self.quality_spin, self.fast_check, self.convert_btn, self.open_out_btn]
+        return [self.open_btn, self.format_combo, self.quality_spin, self.fast_check, self.convert_btn, self.open_out_btn,
+            self.compare_btn,
+        ]
 
     def _open_output(self) -> None:
         if self._last_output:
@@ -180,10 +188,52 @@ class ConvertPage(BaseTaskPage):
         self.fast_check.setVisible(kind in ("audio", "video"))
         self.fast_check.setEnabled(kind in ("audio", "video"))
 
+    def _can_compare(self) -> bool:
+        if not self.input_path or not self._last_output:
+            return False
+        if media_kind(self.input_path) not in ("image", "video"):
+            return False
+        out = Path(str(self._last_output))
+        return out.exists() and media_kind(out) in ("image", "video")
+
+    def _on_open_compare(self) -> None:
+        if not self.input_path or not self._last_output:
+            self._set_status("还没有转换结果，请先完成一次转换。")
+            return
+        out = Path(str(self._last_output))
+        if media_kind(self.input_path) not in ("image", "video"):
+            self._set_status("当前类型暂不支持图像对比：文稿请用「文稿净化」差异高亮，音频可打开输出位置后试听。")
+            return
+        if not out.exists():
+            self._set_status("输出文件已不存在，无法对比。")
+            return
+        try:
+            import numpy as np
+            from PIL import Image, ImageOps
+
+            from app.runtime.ffmpeg import extract_frame, probe_video
+            from app.ui.compare_view import show_compare_dialog
+
+            if media_kind(self.input_path) == "image":
+                with Image.open(self.input_path) as im:
+                    before = np.asarray(ImageOps.exif_transpose(im).convert("RGB"))
+                with Image.open(out) as im:
+                    after = np.asarray(im.convert("RGB"))
+            else:
+                si = probe_video(self.input_path)
+                di = probe_video(str(out))
+                before = extract_frame(self.input_path, 0.0, si.width, si.height)
+                after = extract_frame(str(out), 0.0, di.width, di.height)
+            self._compare_dialog = show_compare_dialog(self, before, after, title="格式转换 · 前后对比")
+        except Exception as exc:  # noqa: BLE001
+            self._set_status(f"打开前后对比失败：{exc}")
+
     def refresh_actions(self) -> None:
         self.convert_btn.setEnabled(bool(self.input_path) and not self._busy)
         self.open_btn.setEnabled(not self._busy)
         self.open_out_btn.setEnabled(bool(self._last_output) and not self._busy)
+        if hasattr(self, "compare_btn"):
+            self.compare_btn.setEnabled(self._can_compare() and not self._busy)
 
     def _on_convert(self) -> None:
         if self._busy or not self.input_path:
@@ -229,6 +279,8 @@ class ConvertPage(BaseTaskPage):
             self.info_label.setText(f"{Path(src).name}\n{describe_media(src)}\n↓\n{Path(saved).name}\n{describe_media(saved)}")
             self._last_output = str(saved)
             self.open_out_btn.setEnabled(True)
+            if hasattr(self, "compare_btn"):
+                self.compare_btn.setEnabled(self._can_compare())
 
         self.start_job(job, done)
         self._set_status("正在转换…")

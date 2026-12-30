@@ -348,6 +348,8 @@ def download_model(
             "sdxl-inpaint": "SDXL",
             "sd15-base": "SD1.5 文生图",
             "wan21-t2v-1.3b": "Wan2.1 文生视频",
+            "real-esrgan-x4plus": "Real-ESRGAN x4plus",
+            "real-esrgan-x4v3": "Real-ESRGAN x4v3",
         }.get(key, info["name"])
         report(0, f"正在校验 {info['name']}…")
         offset = 0

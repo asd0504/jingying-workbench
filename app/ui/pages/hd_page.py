@@ -1,4 +1,4 @@
-"""快速高清页：Lanczos 重采样放大（当前不包含 AI 超分）。"""
+"""快速高清 / AI 超分页：Lanczos 重采样放大 + Real-ESRGAN 分块超分（图片与视频）。"""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ class QuickHdPage(BaseTaskPage):
         outer.addWidget(
             header_block(
                 "快速高清",
-                "使用 FFmpeg / Pillow 的 Lanczos 重采样放大分辨率，速度快、零模型下载；不包含 AI 超分。",
+                "快速高清：FFmpeg / Pillow 的 Lanczos 重采样，速度快、零模型下载；AI 超分：Real-ESRGAN 分块推理，模型按需下载。",
             )[0]
         )
         body = QHBoxLayout()
@@ -81,6 +81,13 @@ class QuickHdPage(BaseTaskPage):
         self.form = form
         form.setHorizontalSpacing(10)
         form.setVerticalSpacing(8)
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem("快速高清（Lanczos，速度快）", "fast")
+        self.mode_combo.addItem("AI 超分（Real-ESRGAN，细节更好）", "ai")
+        self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
+        self.ai_model_combo = QComboBox()
+        self.ai_model_combo.addItem("Real-ESRGAN x4plus（写实向，约 64 MB）", "real-esrgan-x4plus")
+        self.ai_model_combo.addItem("Real-ESRGAN x4v3（轻量快速，约 5 MB）", "real-esrgan-x4v3")
         self.target_combo = QComboBox()
         self.target_combo.addItem("短边 1080（如 720p → 1080p）", "s1080")
         self.target_combo.addItem("短边 1440", "s1440")
@@ -98,12 +105,14 @@ class QuickHdPage(BaseTaskPage):
         self.crf_spin.setRange(12, 30)
         self.crf_spin.setValue(18)
         self.crf_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        form.addRow("增强方式", self.mode_combo)
+        form.addRow("AI 模型", self.ai_model_combo)
         form.addRow("目标", self.target_combo)
         form.addRow("倍率", self.scale_spin)
         form.addRow("视频 CRF", self.crf_spin)
         side.body.addLayout(form)
         self._sync_rows()
-        self.sharpen_check = QCheckBox("轻度锐化（unsharp）")
+        self.sharpen_check = QCheckBox("轻度锐化（unsharp / 超分后再锐化）")
         self.sharpen_check.setChecked(True)
         side.body.addWidget(self.sharpen_check)
         self.predict_label = QLabel("")
@@ -121,13 +130,35 @@ class QuickHdPage(BaseTaskPage):
         self.open_out_btn.setEnabled(False)
         self.open_out_btn.clicked.connect(self._open_output)
         side.body.addWidget(self.open_out_btn)
+        self.compare_btn = QPushButton("前后对比…")
+        self.compare_btn.setObjectName("toolBtn")
+        self.compare_btn.setToolTip("分屏对比原文件与放大结果，支持缩放和按住看原图")
+        self.compare_btn.setEnabled(False)
+        self.compare_btn.clicked.connect(self._on_open_compare)
+        side.body.addWidget(self.compare_btn)
         self.progress_bar = self.make_progress_bar()
         side.body.addWidget(self.progress_bar)
         side.body.addLayout(self.make_status_area())
         side.body.addStretch(1)
 
     def controls_for_busy(self) -> list:
-        return [self.open_btn, self.target_combo, self.scale_spin, self.crf_spin, self.sharpen_check, self.hd_btn, self.open_out_btn]
+        return [
+            self.open_btn, self.mode_combo, self.ai_model_combo, self.target_combo,
+            self.scale_spin, self.crf_spin, self.sharpen_check, self.hd_btn, self.open_out_btn,
+            self.compare_btn,
+        ]
+
+    def _is_ai_mode(self) -> bool:
+        return self.mode_combo.currentData() == "ai"
+
+    def _on_mode_changed(self) -> None:
+        self.hd_btn.setText("AI 超分并导出" if self._is_ai_mode() else "快速高清并导出")
+        self._sync_rows()
+        self._update_prediction()
+        if self._is_ai_mode():
+            self._set_status("AI 超分：模型未下载时会先弹出选择与下载窗口；4GB 显存自动使用更小分块。")
+        else:
+            self._set_status("快速高清：选择目标大小后点击「快速高清并导出」。")
 
     def _open_output(self) -> None:
         if self._last_output:
@@ -135,6 +166,37 @@ class QuickHdPage(BaseTaskPage):
                 open_in_explorer(self._last_output)
             except Exception as exc:  # noqa: BLE001
                 self._set_status(f"打开输出位置失败：{exc}")
+
+    def _on_open_compare(self) -> None:
+        """打开前后对比窗口：源文件 vs 刚导出的高清 / 超分结果。"""
+        if not self.input_path or not self._last_output:
+            self._set_status("还没有输出结果，请先完成一次高清或 AI 超分导出。")
+            return
+        out = Path(str(self._last_output))
+        if not out.exists():
+            self._set_status("输出文件已不存在，无法对比。")
+            return
+        try:
+            import numpy as np
+
+            from app.runtime.ffmpeg import extract_frame
+            from app.ui.compare_view import show_compare_dialog
+
+            if self.kind == "image":
+                with Image.open(self.input_path) as im:
+                    before = np.asarray(ImageOps.exif_transpose(im).convert("RGB"))
+                with Image.open(out) as im:
+                    after = np.asarray(im.convert("RGB"))
+            else:
+                si = probe_video(self.input_path)
+                di = probe_video(out)
+                before = extract_frame(self.input_path, 0.0, si.width, si.height)
+                after = extract_frame(str(out), 0.0, di.width, di.height)
+        except Exception as exc:  # noqa: BLE001
+            self._set_status(f"打开前后对比失败：{exc}")
+            return
+        title = "AI 超分 · 前后对比" if "ai_hd" in out.stem else "快速高清 · 前后对比"
+        self._compare_dialog = show_compare_dialog(self, before, after, title=title)
 
     def _pick_file(self) -> None:
         exts = sorted(IMAGE_SUFFIXES | VIDEO_SUFFIXES | {".gif"})
@@ -196,6 +258,13 @@ class QuickHdPage(BaseTaskPage):
             self.form.setRowVisible(self.crf_spin, is_video)
         except Exception:
             self.crf_spin.setVisible(is_video)
+        is_ai = self._is_ai_mode() if hasattr(self, "mode_combo") else False
+        if hasattr(self, "ai_model_combo"):
+            self.ai_model_combo.setVisible(is_ai)
+            try:
+                self.form.setRowVisible(self.ai_model_combo, is_ai)
+            except Exception:
+                self.ai_model_combo.setVisible(is_ai)
 
     def _on_option_changed(self) -> None:
         self.scale_spin.setEnabled(self.target_combo.currentData() == "scale" and not self._busy)
@@ -231,6 +300,10 @@ class QuickHdPage(BaseTaskPage):
             self.crf_spin.setEnabled(not self._busy)
         if hasattr(self, "open_out_btn"):
             self.open_out_btn.setEnabled(bool(self._last_output) and not self._busy)
+        if hasattr(self, "compare_btn"):
+            self.compare_btn.setEnabled(
+                bool(self._last_output) and Path(str(self._last_output)).exists() and not self._busy
+            )
 
     def _on_run(self) -> None:
         if self._busy or not self.input_path or not self.kind:
@@ -240,18 +313,29 @@ class QuickHdPage(BaseTaskPage):
             if self.src_size is None:
                 raise ValueError("缺少源分辨率")
             if mode == "scale":
-                compute_target(self.src_size[0], self.src_size[1], scale=value)
+                tw, th = compute_target(self.src_size[0], self.src_size[1], scale=value)
             else:
-                compute_target(self.src_size[0], self.src_size[1], short_side=int(value))
+                tw, th = compute_target(self.src_size[0], self.src_size[1], short_side=int(value))
         except Exception as exc:  # noqa: BLE001
             QMessageBox.information(self, "无法放大", str(exc))
             return
+        ai_mode = self._is_ai_mode()
+        model_key = ""
+        if ai_mode:
+            from app.ui.model_dialog import ensure_model_ready
+
+            model_key = ensure_model_ready(self, "superres", keys=[str(self.ai_model_combo.currentData())])
+            if not model_key:
+                self._set_status("已取消：AI 超分模型尚未下载。下载后可再次点击。")
+                return
         ext = Path(self.input_path).suffix.lower() if self.kind == "image" else ".mp4"
         if self.kind == "image" and ext not in (".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp", ".avif"):
             ext = ".png"
-        initial = default_output_path(self.input_path, "_fast_hd", ext)
+        suffix_tag = "_ai_hd" if ai_mode else "_fast_hd"
+        initial = default_output_path(self.input_path, suffix_tag, ext)
         label = "图片文件" if self.kind == "image" else "MP4 视频"
-        path, _ = QFileDialog.getSaveFileName(self, "导出快速高清结果", str(initial), f"{label} (*{ext})")
+        title = "导出 AI 超分结果" if ai_mode else "导出快速高清结果"
+        path, _ = QFileDialog.getSaveFileName(self, title, str(initial), f"{label} (*{ext})")
         if not path:
             return
         out = Path(path)
@@ -277,6 +361,33 @@ class QuickHdPage(BaseTaskPage):
         def job(progress, cancel):
             if cancel.is_set():
                 raise CancelledError("已取消")
+            if ai_mode:
+                from app.engines.model_manager import model_path
+                from app.engines.superres import upscale_image_file, upscale_video_file
+
+                arch = "x4plus" if model_key == "real-esrgan-x4plus" else "x4v3"
+                weights = str(model_path(model_key))
+                if self.kind == "image":
+                    return upscale_image_file(
+                        src,
+                        dst,
+                        weights_path=weights,
+                        arch=arch,
+                        out_scale=tw / float(self.src_size[0]),
+                        sharp=bool(kwargs["sharpen"]),
+                        progress_cb=wrap_progress(progress),
+                        cancel_event=cancel,
+                    )
+                return upscale_video_file(
+                    src,
+                    dst,
+                    weights_path=weights,
+                    arch=arch,
+                    crf=int(kwargs["crf"]),
+                    progress_cb=wrap_progress(progress),
+                    cancel_event=cancel,
+                    **({"scale": kwargs["scale"]} if "scale" in kwargs else {"short_side": kwargs["short_side"]}),
+                )
             return quick_hd(
                 src,
                 dst,
@@ -288,9 +399,11 @@ class QuickHdPage(BaseTaskPage):
         def done(saved):
             self.progress_bar.setRange(0, 100)
             self.progress_bar.setValue(100)
-            self._set_status(f"快速高清完成：{saved}")
+            self._set_status(f"{'AI 超分' if ai_mode else '快速高清'}完成：{saved}")
             self._last_output = str(saved)
             self.open_out_btn.setEnabled(True)
+            if hasattr(self, "compare_btn"):
+                self.compare_btn.setEnabled(True)
             if self.kind == "video":
                 try:
                     info = probe_video(saved)

@@ -39,6 +39,24 @@ WORKFLOWS: dict[str, dict] = {
         "default_params": {"short_side": 1080, "scale": None, "sharpen": True, "crf": 18},
         "steps": [{"module": "hd"}],
     },
+    "ai_superres": {
+        "label": "AI 超分（Real-ESRGAN，模型需先下载）",
+        "prefix": "ai_sr",
+        "suffix": "_ai_hd",
+        "param_kind": "hd",
+        "note": "AI 超分：使用 Real-ESRGAN x4plus 处理图片与视频（分块推理、保留原音轨）；模型不随包下载，请先在「设置与模型」或「快速高清」页下载；输出后缀 _ai_hd",
+        "default_params": {"model_key": "real-esrgan-x4plus", "short_side": 1080, "scale": None, "sharpen": False, "crf": 18},
+        "steps": [{"module": "superres"}],
+    },
+    "privacy_mask": {
+        "label": "隐私打码（自动人脸 / 敏感文字）",
+        "prefix": "privacy",
+        "suffix": "_privacy",
+        "param_kind": "none",
+        "note": "固定流程：自动检测人脸与手机号/证件/银行卡/邮箱/车牌等敏感文字，使用马赛克遮挡（块 16px、外扩 4px，保留原音轨）；模型需先按需下载 YuNet + RapidOCR，输出后缀 _privacy",
+        "default_params": {"style": "mosaic", "block": 16, "radius": 18, "padding": 4, "detect_faces": True, "detect_text": True},
+        "steps": [{"module": "privacy"}],
+    },
     "convert": {
         "label": "格式转换（图片 / 音频 / 视频 / 文稿）",
         "prefix": "convert",
@@ -103,7 +121,7 @@ class BatchTask:
     outputs: list[str] = field(default_factory=list)
 
 
-_STEP_MODULES = {"hd", "convert", "doc_clean", "av_split"}
+_STEP_MODULES = {"hd", "superres", "privacy", "convert", "doc_clean", "av_split"}
 
 
 def _merged_steps(workflow_id: str, params: dict | None = None) -> list[dict]:
@@ -141,13 +159,20 @@ def auto_target_format(src: str | os.PathLike[str]) -> str:
 
 def _final_ext(module: str, sp: dict, current: Path) -> str:
     kind = media_kind(current)
-    if module == "hd":
+    if module in ("hd", "superres"):
         if kind == "image":
             ext = current.suffix.lower()
             return ext if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff") else ".png"
         if kind == "video":
             return ".mp4"
-        raise ValueError("快速高清仅支持图片或视频文件")
+        raise ValueError("快速高清 / AI 超分仅支持图片或视频文件")
+    if module == "privacy":
+        if kind == "image":
+            ext = current.suffix.lower()
+            return ext if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp") else ".png"
+        if kind == "video":
+            return ".mp4"
+        raise ValueError("隐私打码仅支持图片或视频文件")
     if module == "convert":
         target = str(sp.get("target_format") or "auto").strip().lower()
         if target == "auto":
@@ -166,7 +191,9 @@ def _final_ext(module: str, sp: dict, current: Path) -> str:
 
 
 def _intermediate_ext(module: str, sp: dict, current: Path) -> str:
-    if module == "hd":
+    if module in ("hd", "superres"):
+        return ".png" if media_kind(current) == "image" else ".mp4"
+    if module == "privacy":
         return ".png" if media_kind(current) == "image" else ".mp4"
     return _final_ext(module, sp, current)
 
@@ -200,6 +227,76 @@ def _run_step(
         else:
             kw["short_side"] = int(short_side) if short_side not in (None, "") else 1080
         quick_hd(src, dst, progress_cb=progress_cb, cancel_event=cancel_event, **kw)
+    elif module == "superres":
+        from app.engines.model_manager import model_path
+        from app.engines.quick_hd import compute_target
+        from app.engines.superres import upscale_image_file, upscale_video_file
+        from app.runtime.ffmpeg import probe_video
+
+        kind = media_kind(src)
+        if kind not in ("image", "video"):
+            raise ValueError("AI 超分仅支持图片或视频文件")
+        key = str(sp.get("model_key") or "real-esrgan-x4plus")
+        if key not in ("real-esrgan-x4plus", "real-esrgan-x4v3"):
+            raise ValueError(f"不支持的 AI 超分模型：{key}")
+        weights = Path(model_path(key))
+        if not weights.exists():
+            raise ValueError("AI 超分模型尚未下载，请先在「设置与模型」或「快速高清」页下载 Real-ESRGAN 模型")
+        if kind == "image":
+            from PIL import Image, ImageOps
+
+            with Image.open(src) as im:
+                w, h = ImageOps.exif_transpose(im).size
+        else:
+            info = probe_video(src)
+            w, h = info.width, info.height
+        scale = sp.get("scale")
+        short_side = sp.get("short_side")
+        if scale not in (None, ""):
+            tw, _th = compute_target(w, h, scale=float(scale))
+        else:
+            tw, _th = compute_target(w, h, short_side=int(short_side) if short_side not in (None, "") else 1080)
+        arch = "x4plus" if key == "real-esrgan-x4plus" else "x4v3"
+        if kind == "image":
+            upscale_image_file(
+                src, dst, weights_path=str(weights), arch=arch, out_scale=tw / float(w),
+                sharp=bool(sp.get("sharpen", False)), progress_cb=progress_cb, cancel_event=cancel_event,
+            )
+        else:
+            upscale_video_file(
+                src, dst, weights_path=str(weights), arch=arch, scale=tw / float(w),
+                crf=int(sp.get("crf", 18)), progress_cb=progress_cb, cancel_event=cancel_event,
+            )
+    elif module == "privacy":
+        from app.engines.privacy import mask_image_file, mask_video_file
+
+        kind = media_kind(src)
+        if kind not in ("image", "video"):
+            raise ValueError("隐私打码仅支持图片或视频文件")
+        kw = {
+            "detect_faces": bool(sp.get("detect_faces", True)),
+            "detect_text": bool(sp.get("detect_text", True)),
+            "style": str(sp.get("style") or "mosaic"),
+            "block": int(sp.get("block", 16)),
+            "radius": int(sp.get("radius", 18)),
+            "padding": int(sp.get("padding", 4)),
+        }
+        try:
+            if kind == "image":
+                if progress_cb:
+                    progress_cb(10, "正在检测并打码图片…")
+                mask_image_file(src, dst, None, **kw)
+                if progress_cb:
+                    progress_cb(100, "隐私打码完成")
+            else:
+                def on_frame(done_n: int, total_n: int) -> None:
+                    if progress_cb:
+                        pct = int(done_n * 100 / max(1, total_n))
+                        progress_cb(pct, f"打码视频 {done_n}/{total_n} 帧")
+
+                mask_video_file(src, dst, None, progress_cb=on_frame, cancel_event=cancel_event, **kw)
+        except FileNotFoundError as exc:
+            raise ValueError(f"隐私打码模型尚未下载，请先在「设置与模型」页按需下载 YuNet 人脸与 RapidOCR 模型（{exc}）") from exc
     elif module == "convert":
         target = str(sp.get("target_format") or "auto").strip().lower()
         if target == "auto":

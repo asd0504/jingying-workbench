@@ -747,3 +747,29 @@ tests/test_v060.py             v0.6.0 新增 5 例测试
 - 模型本体审查：`sd15-base` 文件清单新增 `safety_checker/config.json`（4723 B）、`safety_checker/model.fp16.safetensors`（608,018,440 B，SHA256 `08902f19...`），共 15 文件约 2.7 GB。`generate_local_images()` 通过 `StableDiffusionSafetyChecker.from_pretrained(safety_checker, variant="fp16")` 与 `CLIPImageProcessor` 注入 `StableDiffusionPipeline(..., requires_safety_checker=True)`；每张结果检查 `nsfw_content_detected`，任一为 True 则抛 `ContentBlockedError` 且不保存。
 - 独立复核：`ImageSafetyReviewer`（懒加载）可对图片/视频采样帧调用 `safety_checker(clip_input=..., images=...)`；在线文生图保存前、离线视频采样帧编码前、AI 换装成图返回前，若 `sd15-base` 审查文件就绪则复核并拦截，否则退回提示词规则并在结果 `content_review` 字段标注模式。
 - 测试：`tests/test_v081.py` 12 例；全量 `76 passed, 8 skipped`。真实安全审查权重未下载，未实测真实模型推理。
+
+## 18. v0.11.0 OCR 自动选区、移动水印跟踪与隐私打码
+
+### 18.1 OCR 自动选区（`app/engines/ocr.py` + `app/ui/ocr_dialog.py`）
+- RapidOCR PP-OCRv4 延迟加载（`OcrEngine`，支持 det/rec/cls 三个显式 ONNX 路径），onnxruntime 线程限制 1–4；模型从 `<模型目录>/rapidocr-v4/` 或 `JINGYING_OCR_DIR` 读取，未下载时抛出带下载指引的异常。
+- 水印候选启发式：文字行靠边/靠角、短文本、小字号加分，占宽 ≥35% 等长正文扣分，阈值 0.48；`candidate_regions` 扩边合并；视频按时间抽多帧 OCR 后 `cluster_video_candidates` 聚类，仅保留出现比例 ≥50% 的稳定候选。
+- 去水印页「OCR 自动选区」按钮：视频抽 6 帧（最多 8 帧）聚类，图片单帧识别；弹窗 `OcrCandidateDialog` 列出文字/置信度/理由，勾选后写入选区（图片写入 mask、视频追加 regions）。
+- 注册模型 `rapidocr-v4`（目录模型，3 个 ONNX 合计约 16.2 MB，SHA256 固定，ModelScope `RapidAI/RapidOCR`，Apache-2.0）；下载器 --name rapidocr-v4 实测通过。
+
+### 18.2 移动水印跟踪（`app/engines/tracker.py` + `video_pipeline.py`）
+- `TemplateTracker`：以首帧选区裁剪为灰度模板，下一帧在上一位置周围按 `search_pad_ratio=0.9` 局部模板匹配；按 `smooth=0.85` 平滑位置并用上一帧速度做外推；匹配分数低于阈值时保持最后已知位置并累计丢失计数，模板缓慢更新。
+- `process_video(..., moving=True)`：跳过 30 秒分片检查点路径，首帧为每个初始选区建立跟踪器逐帧更新修复矩形，并关闭光流时序平滑；移动跟踪模式明确不支持分片断点续跑。去水印页新增「移动水印跟踪」复选框（仅图片隐藏），导出时传参。
+- `track_sequence` / `keyframes_from_boxes` 供后续轨迹检查与关键帧压缩复用。
+
+### 18.3 隐私打码（`app/engines/privacy.py` + `app/ui/pages/privacy_page.py`）
+- 人脸检测 `FaceDetector`：优先 OpenCV YuNet ONNX（`JINGYING_YUNET_PATH` 或 `<模型目录>/face_detection_yunet_2023mar.onnx`），不可用时回退 Haar（当前 opencv-python 5.1 未带 Haar XML，实际以 YuNet 为准）。
+- 敏感文字：正则识别身份证号、手机号、银行卡号、邮箱、车牌号（`SENSITIVE_PATTERNS`），基于 OCR 文字行框遮挡整行。
+- 遮挡样式：`mosaic`（先 INTER_AREA 缩小再邻近放大）、`blur`（大核先缩小再高斯模糊）、`solid`；`mask_image_file` 保留 alpha，`mask_video_file` 走 rawvideo 管道并保留原音轨，人脸/文字按帧间隔抽帧复用检测框，支持进度/取消与临时文件原子替换。
+- 隐私打码页：预览、打开图片/视频首帧、自动人脸与 OCR 敏感文字开关、手动区域 `x,y,w,h`、样式与块大小/模糊半径/外扩、预览效果、打码并导出、前后对比、打开输出位置；导出前按需调用 `ensure_model_ready`。
+- 主窗口导航 15 页（隐私打码在索引 14，位于「处理工具」分组末尾）；批量处理新增 `privacy_mask` 自动工作流（8 个工作流），小组联动新增自动 `privacy_mask` 与人工 `privacy` 分工。
+- 注册模型 `yunet-face`（232,589 B，SHA256 8f2383…2fa4，OpenCV Zoo GitHub raw，Apache-2.0）。
+
+### 18.4 版本、依赖与构建
+- 版本号统一 0.11.0（`app/__init__.py`、`pyproject.toml`、`app/mcp_server.py`、README）；`requirements-core.txt` 与 `pyproject.toml` 增加 `rapidocr-onnxruntime>=1.4.4`、`onnxruntime>=1.20`。
+- `build_windows.ps1` 增加 OCR/隐私/跟踪隐藏导入与 `--collect-all rapidocr_onnxruntime`；`prune_dist.py` 构建后删除 `rapidocr_onnxruntime/models`，确保 OCR 模型仍不随安装包分发。
+- 测试：`tests/test_v011.py` 26 例；旧测试页面数 14→15、工作流数 7→8；全量 **161 passed, 8 skipped**（70.52s）。

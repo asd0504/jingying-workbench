@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.engines.common import CancelledError
 from app.engines.convert import media_kind
 from app.engines.doc_clean import SUPPORTED_DOC_SUFFIXES
 from app.engines.image_ops import (
@@ -39,28 +40,10 @@ from app.engines.image_ops import (
     load_image,
     save_image,
 )
-from app.engines.lama import get_lama_engine
-from app.engines.video_pipeline import (
-    CancelledError,
-    VideoOptions,
-    inpaint_video_frame,
-    process_video,
-)
 from app.runtime.device import device_summary
 from app.runtime.ffmpeg import extract_frame, probe_video
 from app.ui.canvas import ImageCanvas
-from app.ui.pages.api_page import ApiPage
-from app.ui.pages.av_page import AvSplitPage
-from app.ui.pages.batch_page import BatchPage
-from app.ui.pages.convert_page import ConvertPage
-from app.ui.pages.doc_page import DocCleanPage
-from app.ui.pages.group_page import GroupPage
-from app.ui.pages.hd_page import QuickHdPage
-from app.ui.pages.outfit_page import OutfitPage
 from app.ui.pages.shared import open_in_explorer
-from app.ui.pages.settings_page import SettingsPage
-from app.ui.pages.text2img_page import Text2ImgPage
-from app.ui.pages.video_page import VideoGenPage
 from app.ui.model_dialog import ensure_model_ready
 from app.ui.recent import add_recent, clear_recent, recent_files
 from app.ui.theme import DEFAULT_THEME, THEME_NAMES, THEMES, apply_theme
@@ -68,6 +51,25 @@ from app.ui.worker import Worker
 
 THEME_SETTINGS_ORG = "JingYing"
 THEME_SETTINGS_APP = "JingYingWorkbench"
+
+
+def get_lama_engine():
+    """延迟导入重型推理库（torch），只在首次去水印时加载。"""
+    from app.engines.lama import get_lama_engine as _get
+
+    return _get()
+
+
+def inpaint_video_frame(*args, **kwargs):
+    from app.engines.video_pipeline import inpaint_video_frame as _fn
+
+    return _fn(*args, **kwargs)
+
+
+def process_video(*args, **kwargs):
+    from app.engines.video_pipeline import process_video as _fn
+
+    return _fn(*args, **kwargs)
 
 
 def _fmt_time(sec: float) -> str:
@@ -121,10 +123,10 @@ class MainWindow(QMainWindow):
         # 左侧导航栏
         sidebar = QFrame()
         sidebar.setObjectName("sideBar")
-        sidebar.setFixedWidth(200)
+        sidebar.setFixedWidth(204)
         sb = QVBoxLayout(sidebar)
-        sb.setContentsMargins(14, 18, 12, 16)
-        sb.setSpacing(6)
+        sb.setContentsMargins(12, 14, 10, 12)
+        sb.setSpacing(3)
         brand = QLabel("净影")
         brand.setObjectName("appTitle")
         brand_sub = QLabel("桌面工作台 · 本地优先")
@@ -138,7 +140,8 @@ class MainWindow(QMainWindow):
         self.nav_buttons: list[QPushButton] = []
         self._page_titles = [
             "去水印", "快速高清", "格式转换", "分离音视频", "AI 换装", "文稿净化",
-            "批量处理", "小组联动", "设置与模型", "API 与 MCP", "视频生成", "文生图",
+            "批量处理", "小组联动", "视频生成", "文生图", "对话助手", "模型部署",
+            "设置与模型", "API 与 MCP", "隐私打码",
         ]
         nav_tips = [
             "图片 / 视频去水印",
@@ -149,20 +152,39 @@ class MainWindow(QMainWindow):
             "格式修正 + 去 AI 格式与水印",
             "多文件 / 文件夹队列、暂停取消重试与工程预设",
             "局域网小组分工与同网络文件上传",
-            "模型校验下载、临时目录与运行诊断",
-            "接入 OpenAI 兼容 API、视频 / 文生图服务与 MCP 插件",
             "在线 / 离线双模式视频生成（离线 Wan 2.1，在线 Seedance）",
             "在线 / 离线双模式文生图（离线 SD1.5 + LCM-LoRA，在线 Seedream / OpenAI 兼容）",
+            "本地 Ollama 与在线 OpenAI 兼容 API 双模式对话助手",
+            "NVIDIA 4–24GB 显存矩阵、模型推荐与外部后端部署",
+            "模型校验下载、显卡档位、GitHub 接入、缓存清理与更新",
+            "接入 OpenAI 兼容 API、视频 / 文生图服务与 MCP 插件",
+            "自动人脸 / 敏感文字打码：马赛克、高斯模糊、纯色遮挡（图片 / 视频）",
         ]
-        for i, (title, tip) in enumerate(zip(self._page_titles, nav_tips)):
-            btn = QPushButton(title)
-            btn.setObjectName("navBtn")
-            btn.setCheckable(True)
-            btn.setToolTip(tip)
-            btn.clicked.connect(lambda checked=False, idx=i: self._switch_page(idx))
-            self._nav_group.addButton(btn)
-            self.nav_buttons.append(btn)
-            sb.addWidget(btn)
+        nav_groups = [
+            ("处理工具", [0, 1, 2, 3, 4, 5, 14]),
+            ("创作", [8, 9, 10]),
+            ("效率", [6, 7]),
+            ("系统", [11, 12, 13]),
+        ]
+        self._nav_index_by_title = {t: i for i, t in enumerate(self._page_titles)}
+        for group_name, indices in nav_groups:
+            gl = QLabel(group_name)
+            gl.setObjectName("groupLabel")
+            sb.addWidget(gl)
+            for i in indices:
+                title = self._page_titles[i]
+                btn = QPushButton(title)
+                btn.setObjectName("navBtn")
+                btn.setCheckable(True)
+                btn.setToolTip(nav_tips[i])
+                btn.clicked.connect(lambda checked=False, idx=i: self._switch_page(idx))
+                self._nav_group.addButton(btn)
+                while len(self.nav_buttons) <= i:
+                    self.nav_buttons.append(None)  # type: ignore[arg-type]
+                self.nav_buttons[i] = btn
+                sb.addWidget(btn)
+            if group_name != "系统":
+                sb.addSpacing(2)
         sb.addStretch(1)
         self.recent_btn = QPushButton("最近文件")
         self.recent_btn.setObjectName("navBtn")
@@ -306,6 +328,14 @@ class MainWindow(QMainWindow):
         op_row.addWidget(self.clear_btn)
         side_layout.addLayout(op_row)
 
+        self.ocr_btn = QPushButton("OCR 自动选区")
+        self.ocr_btn.setObjectName("toolBtn")
+        self.ocr_btn.setToolTip(
+            "识别画面中的文字并按边角/短文本/小字号推荐水印候选框；首次使用需按需下载 OCR 模型（约 16 MB）"
+        )
+        self.ocr_btn.clicked.connect(self._on_ocr_auto_select)
+        side_layout.addWidget(self.ocr_btn)
+
         # 视频时间轴
         self.time_box = QWidget()
         time_layout = QVBoxLayout(self.time_box)
@@ -359,6 +389,10 @@ class MainWindow(QMainWindow):
         self.temporal_check = QCheckBox("视频时序平滑（减少闪烁）")
         self.temporal_check.setChecked(True)
         self.temporal_check.setToolTip("用光流把上一帧的修补结果对齐到当前帧，降低逐帧闪烁")
+        self.moving_check = QCheckBox("移动水印跟踪（从首帧选区逐帧跟随）")
+        self.moving_check.setToolTip(
+            "适合位置变化的水印/角标：以当前选区为初始模板逐帧跟踪并更新修复位置；为保证轨迹连续，移动跟踪模式不做分片续跑"
+        )
 
         form.addRow("上下文边距", self.context_spin)
         form.addRow("边缘羽化", self.feather_spin)
@@ -367,6 +401,7 @@ class MainWindow(QMainWindow):
         form.addRow(self.crf_label, self.crf_spin)
         side_layout.addLayout(form)
         side_layout.addWidget(self.temporal_check)
+        side_layout.addWidget(self.moving_check)
 
         # 操作
         self.show_orig_btn = QPushButton("查看原图对比")
@@ -379,6 +414,13 @@ class MainWindow(QMainWindow):
         self.preview_btn.setObjectName("secondaryBtn")
         self.preview_btn.clicked.connect(self._on_preview)
         side_layout.addWidget(self.preview_btn)
+
+        self.compare_btn = QPushButton("前后对比…")
+        self.compare_btn.setObjectName("toolBtn")
+        self.compare_btn.setToolTip("分屏 / 并排对比原图与修复结果，支持缩放和按住看原图")
+        self.compare_btn.setEnabled(False)
+        self.compare_btn.clicked.connect(self._on_open_compare)
+        side_layout.addWidget(self.compare_btn)
 
         self.export_btn = QPushButton("导出图片")
         self.export_btn.setObjectName("primaryBtn")
@@ -411,26 +453,158 @@ class MainWindow(QMainWindow):
 
         side_layout.addStretch(1)
 
-        # 其余工作台页面
-        self.hd_page = QuickHdPage(self)
-        self.convert_page = ConvertPage(self)
-        self.av_page = AvSplitPage(self)
-        self.outfit_page = OutfitPage(self)
-        self.doc_page = DocCleanPage(self)
-        self.batch_page = BatchPage(self)
-        self.group_page = GroupPage(self)
-        self.settings_page = SettingsPage(self)
-        self.api_page = ApiPage(self)
-        self.video_page = VideoGenPage(self)
-        self.text2img_page = Text2ImgPage(self)
-        for page in (
-            self.hd_page, self.convert_page, self.av_page, self.outfit_page, self.doc_page,
-            self.batch_page, self.group_page, self.settings_page, self.api_page,
-            self.video_page, self.text2img_page,
-        ):
-            self.pages.addWidget(page)
+        # 其余工作台页面：先放占位控件，首次切换到该页时再实例化（降低启动内存与耗时）
+        def _make_hd():
+            from app.ui.pages.hd_page import QuickHdPage
+            return QuickHdPage(self)
+
+        def _make_convert():
+            from app.ui.pages.convert_page import ConvertPage
+            return ConvertPage(self)
+
+        def _make_av():
+            from app.ui.pages.av_page import AvSplitPage
+            return AvSplitPage(self)
+
+        def _make_outfit():
+            from app.ui.pages.outfit_page import OutfitPage
+            return OutfitPage(self)
+
+        def _make_doc():
+            from app.ui.pages.doc_page import DocCleanPage
+            return DocCleanPage(self)
+
+        def _make_batch():
+            from app.ui.pages.batch_page import BatchPage
+            return BatchPage(self)
+
+        def _make_group():
+            from app.ui.pages.group_page import GroupPage
+            return GroupPage(self)
+
+        def _make_video():
+            from app.ui.pages.video_page import VideoGenPage
+            return VideoGenPage(self)
+
+        def _make_text2img():
+            from app.ui.pages.text2img_page import Text2ImgPage
+            return Text2ImgPage(self)
+
+        def _make_chat():
+            from app.ui.pages.chat_page import ChatPage
+            return ChatPage(self)
+
+        def _make_deploy():
+            from app.ui.pages.deploy_page import DeployPage
+            return DeployPage(self)
+
+        def _make_settings():
+            from app.ui.pages.settings_page import SettingsPage
+            return SettingsPage(self)
+
+        def _make_api():
+            from app.ui.pages.api_page import ApiPage
+            return ApiPage(self)
+
+        def _make_privacy():
+            from app.ui.pages.privacy_page import PrivacyPage
+            return PrivacyPage(self)
+
+        self._page_factories = {
+            1: ("hd_page", _make_hd),
+            2: ("convert_page", _make_convert),
+            3: ("av_page", _make_av),
+            4: ("outfit_page", _make_outfit),
+            5: ("doc_page", _make_doc),
+            6: ("batch_page", _make_batch),
+            7: ("group_page", _make_group),
+            8: ("video_page", _make_video),
+            9: ("text2img_page", _make_text2img),
+            10: ("chat_page", _make_chat),
+            11: ("deploy_page", _make_deploy),
+            12: ("settings_page", _make_settings),
+            13: ("api_page", _make_api),
+            14: ("privacy_page", _make_privacy),
+        }
+        self._page_objs: dict[int, QWidget] = {0: self.watermark_page}
+        for _ in range(1, len(self._page_titles)):
+            self.pages.addWidget(QWidget())
         self.nav_buttons[0].setChecked(True)
         self.pages.setCurrentIndex(0)
+
+    def _ensure_page(self, index: int) -> QWidget:
+        if index in self._page_objs:
+            return self._page_objs[index]
+        if index not in self._page_factories:
+            return self.watermark_page
+        _name, factory = self._page_factories[index]
+        placeholder = self.pages.widget(index)
+        page = factory()
+        self.pages.removeWidget(placeholder)
+        self.pages.insertWidget(index, page)
+        try:
+            placeholder.deleteLater()
+        except Exception:  # noqa: BLE001
+            pass
+        self._page_objs[index] = page
+        return page
+
+    # 延迟实例化页面属性：外部访问 window.hd_page 等也会按需创建
+    @property
+    def hd_page(self):
+        return self._ensure_page(1)
+
+    @property
+    def convert_page(self):
+        return self._ensure_page(2)
+
+    @property
+    def av_page(self):
+        return self._ensure_page(3)
+
+    @property
+    def outfit_page(self):
+        return self._ensure_page(4)
+
+    @property
+    def doc_page(self):
+        return self._ensure_page(5)
+
+    @property
+    def batch_page(self):
+        return self._ensure_page(6)
+
+    @property
+    def group_page(self):
+        return self._ensure_page(7)
+
+    @property
+    def video_page(self):
+        return self._ensure_page(8)
+
+    @property
+    def text2img_page(self):
+        return self._ensure_page(9)
+
+    @property
+    def chat_page(self):
+        return self._ensure_page(10)
+
+    @property
+    def deploy_page(self):
+        return self._ensure_page(11)
+
+    @property
+    def settings_page(self):
+        return self._ensure_page(12)
+
+    @property
+    def api_page(self):
+        return self._ensure_page(13)
+
+    @property
+    def privacy_page(self):
+        return self._ensure_page(14)
 
     # ---------- 主题 ----------
     def _init_theme(self) -> None:
@@ -456,27 +630,21 @@ class MainWindow(QMainWindow):
     def _switch_page(self, index: int) -> None:
         if index < 0 or index >= self.pages.count():
             return
+        page = self._ensure_page(index)
         self.pages.setCurrentIndex(index)
         for i, btn in enumerate(self.nav_buttons):
+            if btn is None:
+                continue
             btn.blockSignals(True)
             btn.setChecked(i == index)
             btn.blockSignals(False)
         self.setWindowTitle(f"净影 · {self._page_titles[index]}")
-        if index == 4:
-            try:
-                self.outfit_page.on_page_shown()
-            except Exception:  # noqa: BLE001
-                pass
-        elif index == 10:
-            try:
-                self.video_page.on_page_shown()
-            except Exception:  # noqa: BLE001
-                pass
-        elif index == 11:
-            try:
-                self.text2img_page.on_page_shown()
-            except Exception:  # noqa: BLE001
-                pass
+        try:
+            hook = getattr(page, "on_page_shown", None)
+            if callable(hook):
+                hook()
+        except Exception:  # noqa: BLE001
+            pass
 
     # ---------- 模式与素材 ----------
     def _sync_mode_buttons(self) -> None:
@@ -487,12 +655,13 @@ class MainWindow(QMainWindow):
         is_image = self.mode == "image"
         self.time_box.setVisible(not is_image)
         self.temporal_check.setVisible(not is_image)
+        self.moving_check.setVisible(not is_image)
         self.crf_spin.setVisible(not is_image)
         self.crf_label.setVisible(not is_image)
         self.hint_label.setText(
             "左键拖拽框选水印区域；支持多次框选，或用画笔 / 橡皮擦微调"
             if is_image
-            else "拖动下方时间轴查看画面，左键框选固定不动的水印区域（可框选多处）"
+            else "拖动下方时间轴查看画面，左键框选水印区域；位置会变化时可勾选「移动水印跟踪」"
         )
         self.export_btn.setText("导出图片" if is_image else "导出视频")
 
@@ -536,6 +705,8 @@ class MainWindow(QMainWindow):
         self.time_slider.setValue(0)
         self.time_slider.blockSignals(False)
         self.time_label.setText("时间 00:00.0 / 00:00.0")
+        if hasattr(self, "moving_check"):
+            self.moving_check.setChecked(False)
 
     def _open_dialog(self) -> None:
         if self._busy:
@@ -733,6 +904,19 @@ class MainWindow(QMainWindow):
         self._show_base()
         self._set_status("正在查看原图（可再次点击切回预览结果）。" if checked else "正在查看修复预览。")
 
+    def _on_open_compare(self) -> None:
+        """打开前后对比窗口：左/分屏为原图，右/底为当前预览结果。"""
+        if self.preview_rgb is None:
+            self._set_status("还没有预览结果，请先点击「预览效果」。")
+            return
+        base = self.image_rgb if self.mode == "image" else self.video_frame_rgb
+        if base is None:
+            self._set_status("当前没有可对比的原图或视频帧。")
+            return
+        from app.ui.compare_view import show_compare_dialog
+
+        self._compare_dialog = show_compare_dialog(self, base, self.preview_rgb, title="去水印 · 前后对比")
+
     def _refresh_actions(self) -> None:
         loaded = self.image_rgb is not None if self.mode == "image" else self.video_frame_rgb is not None
         has_sel = self.canvas.has_annotations()
@@ -740,8 +924,12 @@ class MainWindow(QMainWindow):
         self.preview_btn.setEnabled(can)
         self.export_btn.setEnabled(can)
         self.show_orig_btn.setEnabled(self.preview_rgb is not None and not self._busy)
+        if hasattr(self, "compare_btn"):
+            self.compare_btn.setEnabled(self.preview_rgb is not None and not self._busy)
         self.undo_btn.setEnabled(loaded and not self._busy and (has_sel or bool(self.canvas._undo)))
         self.clear_btn.setEnabled(loaded and has_sel and not self._busy)
+        if hasattr(self, "ocr_btn"):
+            self.ocr_btn.setEnabled(loaded and not self._busy)
         is_image = self.mode == "image"
         self.tool_brush_btn.setEnabled(is_image and not self._busy)
         self.tool_eraser_btn.setEnabled(is_image and not self._busy)
@@ -784,6 +972,110 @@ class MainWindow(QMainWindow):
             self._set_status("已取消：去水印模型尚未下载。下载后可再次点击预览或导出。")
             return False
         return True
+
+    # ---------- OCR 自动选区 ----------
+    def _apply_detected_regions(self, regions: list[tuple[int, int, int, int]]) -> None:
+        if not regions:
+            return
+        w = h = 0
+        if self.mode == "image" and self.image_rgb is not None:
+            h, w = self.image_rgb.shape[:2]
+            if self.canvas.mask is None or self.canvas.mask.shape[:2] != (h, w):
+                import numpy as np
+
+                self.canvas.mask = np.zeros((h, w), dtype=np.uint8)
+            self.canvas._push_undo()
+            for x, y, rw, rh in regions:
+                x0, y0 = max(0, int(x)), max(0, int(y))
+                x1, y1 = min(w, int(x + rw)), min(h, int(y + rh))
+                if x1 > x0 and y1 > y0:
+                    self.canvas.mask[y0:y1, x0:x1] = 255
+            self.canvas._overlay_dirty = True
+        elif self.mode == "video":
+            self.canvas._push_undo()
+            self.canvas.regions.extend(tuple(float(v) for v in r) for r in regions)
+        self.canvas.update()
+        self.canvas.content_changed.emit()
+        self._refresh_actions()
+
+    def _on_ocr_auto_select(self) -> None:
+        if self._busy:
+            return
+        loaded = self.image_rgb is not None if self.mode == "image" else self.video_frame_rgb is not None
+        if not loaded:
+            return
+        if not ensure_model_ready(self, "ocr", keys=["rapidocr-v4"]):
+            self._set_status("已取消：OCR 模型尚未下载。下载后再点击「OCR 自动选区」。")
+            return
+        self._set_busy(True)
+        self._set_status("正在识别画面文字，请稍候…")
+        if self.mode == "image":
+            frames = [self.image_rgb.copy()]
+        else:
+            frames = []
+            if self.video_frame_rgb is not None:
+                frames.append(self.video_frame_rgb.copy())
+            duration = float(getattr(self.video_info, "duration", 0.0) or 0.0)
+            if self.video_path and duration > 1.0:
+                for frac in (0.1, 0.35, 0.65, 0.9):
+                    try:
+                        frames.append(
+                            extract_frame(
+                                self.video_path,
+                                duration * frac,
+                                int(self.video_info.width),
+                                int(self.video_info.height),
+                            )
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+        width = int(frames[0].shape[1]) if frames else 0
+        height = int(frames[0].shape[0]) if frames else 0
+
+        def job(progress, cancel):
+            if cancel.is_set():
+                raise CancelledError("已取消")
+            from app.engines.ocr import (
+                cluster_video_candidates,
+                detect_watermark_regions,
+                get_ocr_engine,
+            )
+
+            progress(0, 0, "正在加载 OCR 模型…")
+            engine = get_ocr_engine()
+            all_cands = []
+            for i, frame in enumerate(saved_frames := [f for f in frames if f is not None]):
+                if cancel.is_set():
+                    raise CancelledError("已取消")
+                progress(i, max(1, len(saved_frames)), f"正在识别第 {i + 1}/{len(saved_frames)} 帧…")
+                _regs, cands, _lines = detect_watermark_regions(frame, engine, limit=10)
+                all_cands.append(cands)
+            if self.mode == "video" and len(all_cands) > 1:
+                cands = cluster_video_candidates(all_cands, width, height, frame_count=len(frames), min_ratio=0.3)
+            else:
+                cands = all_cands[0] if all_cands else []
+            return {"candidates": cands, "frames": len(all_cands)}
+
+        def done(payload):
+            cands = payload["candidates"]
+            if not cands:
+                self._set_status("未识别到疑似水印文字；可手动框选，或换一帧再试。")
+                return
+            from app.ui.ocr_dialog import OcrCandidateDialog
+            from app.engines.ocr import candidate_regions
+
+            dlg = OcrCandidateDialog(cands, self)
+            if dlg.exec() != dlg.DialogCode.Accepted:
+                self._set_status("已取消 OCR 自动选区。")
+                return
+            selected = dlg.selected_candidates()
+            regions = candidate_regions(selected, width, height, pad=6)
+            self._apply_detected_regions(regions)
+            self._set_status(
+                f"OCR 识别到 {len(cands)} 个候选，已加入 {len(regions)} 个选区；可手动微调后预览/导出。"
+            )
+
+        self._start_worker(job, done)
 
     # ---------- 预览 ----------
     def _on_preview(self) -> None:
@@ -867,7 +1159,9 @@ class MainWindow(QMainWindow):
         else:
             self._export_video()
 
-    def _video_options(self) -> VideoOptions:
+    def _video_options(self):
+        from app.engines.video_pipeline import VideoOptions
+
         return VideoOptions(
             context=self.context_spin.value(),
             feather=float(self.feather_spin.value()),
@@ -976,6 +1270,7 @@ class MainWindow(QMainWindow):
                 options=opts,
                 progress_cb=cb,
                 cancel_event=cancel,
+                moving=bool(getattr(self, "moving_check", None) and self.moving_check.isChecked()),
             )
             return str(saved)
 
@@ -1078,13 +1373,11 @@ class MainWindow(QMainWindow):
             if not self._worker.wait(6000):
                 self._worker.terminate()
                 self._worker.wait(1000)
-        for page in (
-            self.hd_page, self.convert_page, self.av_page, self.outfit_page, self.doc_page,
-            self.batch_page, self.group_page, self.settings_page, self.api_page,
-            self.video_page, self.text2img_page,
-        ):
+        for page in list(getattr(self, "_page_objs", {}).values()):
             try:
-                page.shutdown()
-            except Exception:
+                shutdown = getattr(page, "shutdown", None)
+                if callable(shutdown):
+                    shutdown()
+            except Exception:  # noqa: BLE001
                 pass
         event.accept()

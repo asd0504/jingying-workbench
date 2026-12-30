@@ -11,6 +11,10 @@ psutil>=6.0
 python-docx==1.2.0
 lxml==6.2.1
 
+# OCR 自动选区 / 隐私敏感文字识别（模型不随安装包分发，运行时按需下载）
+rapidocr-onnxruntime>=1.4.4
+onnxruntime>=1.20
+
 # 在线 API 接入（OpenAI 兼容端点 + Windows 凭据管理器存 Key）
 httpx==0.29.0
 keyring==25.7.0

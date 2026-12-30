@@ -45,11 +45,14 @@ QScrollArea {{ border: none; background: transparent; }}
 QScrollArea > QWidget > QWidget, QWidget#scrollBody {{ background: transparent; }}
 QFrame#sideBar {{ background: {sidebar}; border-right: 1px solid {border}; }}
 QStackedWidget#pages {{ background: {bg}; }}
-QPushButton#navBtn {{ text-align: left; padding: 10px 14px; border-radius: 9px; background: transparent; border: 1px solid transparent; color: {nav_text}; font-size: 14px; font-weight: 500; }}
+QPushButton#navBtn {{ text-align: left; padding: 7px 12px; border-radius: 9px; background: transparent; border: 1px solid transparent; color: {nav_text}; font-size: 13px; font-weight: 500; }}
 QPushButton#navBtn:hover {{ background: {hover_bg}; border-color: {hover_border}; }}
 QPushButton#navBtn:checked {{ background: {nav_checked_bg}; border-color: {nav_checked_border}; color: {soft_text}; font-weight: 700; }}
+QLabel#groupLabel {{ font-size: 11px; font-weight: 700; color: {text_muted}; padding: 7px 8px 1px 8px; letter-spacing: 1px; }}
 QLabel#pageTitle {{ font-size: 20px; font-weight: 700; color: {text_strong}; }}
 QLabel#pageDesc {{ font-size: 12px; color: {text_muted}; }}
+QFrame#card {{ border-radius: 14px; }}
+QPushButton#primaryBtn {{ padding: 8px 14px; }}
 QComboBox, QLineEdit, QPlainTextEdit {{ background: {input_bg}; border: 1px solid {border_soft}; border-radius: 7px; padding: 5px 7px; color: {text}; selection-background-color: {selection}; selection-color: {text_strong}; }}
 QComboBox:focus, QLineEdit:focus, QPlainTextEdit:focus {{ border-color: {focus_border}; background: {focus_bg}; }}
 QComboBox::drop-down {{ border: none; width: 20px; }}

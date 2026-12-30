@@ -6,16 +6,18 @@ import os
 import time
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QSettings, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
+    QFileDialog,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMessageBox,
@@ -25,7 +27,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from app.engines import api_settings, text2img
+from app.engines import api_settings, sd_cpp, text2img
 from app.engines.common import CancelledError
 from app.engines.model_manager import format_gb, model_status
 from app.ui.model_dialog import ensure_model_ready
@@ -176,6 +178,23 @@ class Text2ImgPage(BaseTaskPage):
         lcm_row.addWidget(self.lcm_btn)
         left.body.addLayout(lcm_row)
 
+        # 可选外部后端：stable-diffusion.cpp（GGUF / 低显存 / CPU）
+        self.external_row = QHBoxLayout()
+        self.external_row.setSpacing(6)
+        self.external_check = QCheckBox("使用外部 stable-diffusion.cpp")
+        self.external_check.setToolTip("需要先在「模型部署」页配置 sd.exe，并在此选择本地 GGUF/ckpt 模型文件；不走内置 SD1.5 下载与 safety_checker。")
+        self.external_check.toggled.connect(lambda _c: self.refresh_actions())
+        self.external_model_edit = QLineEdit(str(QSettings("JingYing", "JingYingWorkbench").value("backends/sdCppModel", "") or ""))
+        self.external_model_edit.setPlaceholderText("外部模型文件路径（.gguf / .ckpt / .safetensors）")
+        self.external_model_edit.setToolTip("stable-diffusion.cpp 使用的本地模型文件；应用不会自动下载它")
+        self.external_browse_btn = QPushButton("选择模型…")
+        self.external_browse_btn.setObjectName("secondaryBtn")
+        self.external_browse_btn.clicked.connect(self._choose_external_model)
+        self.external_row.addWidget(self.external_check)
+        self.external_row.addWidget(self.external_model_edit, 1)
+        self.external_row.addWidget(self.external_browse_btn)
+        left.body.addLayout(self.external_row)
+
         self.param_hint = QLabel("")
         self.param_hint.setObjectName("hintLabel")
         self.param_hint.setWordWrap(True)
@@ -235,6 +254,9 @@ class Text2ImgPage(BaseTaskPage):
             self._refresh_offline_model_combo()
             self.lcm_check.setVisible(True)
             self.lcm_btn.setVisible(True)
+            self.external_check.setVisible(True)
+            self.external_model_edit.setVisible(True)
+            self.external_browse_btn.setVisible(True)
             self._sync_lcm_state(reset_defaults=False)
             self.steps_spin.setEnabled(True)
             self.cfg_spin.setEnabled(True)
@@ -250,6 +272,9 @@ class Text2ImgPage(BaseTaskPage):
             self._refresh_online_model_combo()
             self.lcm_check.setVisible(False)
             self.lcm_btn.setVisible(False)
+            self.external_check.setVisible(False)
+            self.external_model_edit.setVisible(False)
+            self.external_browse_btn.setVisible(False)
             self.steps_spin.setEnabled(False)
             self.cfg_spin.setEnabled(False)
             self.param_hint.setText(
@@ -335,6 +360,17 @@ class Text2ImgPage(BaseTaskPage):
         if key:
             self._set_status("LCM-LoRA 已下载并启用，采样步数与 CFG 已切换到加速默认值。")
 
+    def _choose_external_model(self) -> None:
+        cur = self.external_model_edit.text().strip()
+        start = str(Path(cur).parent) if cur else str(Path.home())
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择 stable-diffusion.cpp 模型文件", start,
+            "模型文件 (*.gguf *.ckpt *.safetensors *.bin);;所有文件 (*)",
+        )
+        if path:
+            self.external_model_edit.setText(path)
+            QSettings("JingYing", "JingYingWorkbench").setValue("backends/sdCppModel", path)
+
     def current_params(self) -> dict:
         size_label = self.size_combo.currentText()
         seed = int(self.seed_spin.value())
@@ -348,6 +384,8 @@ class Text2ImgPage(BaseTaskPage):
             "guidance": float(self.cfg_spin.value()),
             "seed": seed if seed >= 0 else None,
             "use_lcm": bool(self.lcm_check.isChecked()),
+            "external_backend": bool(self.mode == "offline" and self.external_check.isChecked()),
+            "external_model": self.external_model_edit.text().strip(),
         }
 
     # ---------------- 生成 ----------------
@@ -360,6 +398,17 @@ class Text2ImgPage(BaseTaskPage):
             QMessageBox.information(self, "缺少提示词", "请先输入画面描述（提示词）再生成。")
             return
         if params["mode"] == "offline":
+            if params.get("external_backend"):
+                try:
+                    sd_cpp.resolve_sd_cpp_executable()
+                except Exception as exc:  # noqa: BLE001
+                    QMessageBox.information(self, "外部后端未配置", f"{exc}\n\n请先到「模型部署」页选择 sd.exe 路径并保存。")
+                    return
+                if not params.get("external_model") or not Path(params["external_model"]).is_file():
+                    QMessageBox.information(self, "缺少外部模型", "请先选择 stable-diffusion.cpp 使用的本地模型文件（.gguf / .ckpt 等）。")
+                    return
+                self._start_job(params)
+                return
             key = ensure_model_ready(self, "text2img")
             if not key:
                 self._set_status("已取消：离线文生图基础模型尚未下载。")
@@ -398,6 +447,31 @@ class Text2ImgPage(BaseTaskPage):
                 raise CancelledError("已取消")
             on_prog = wrap_progress(progress)
             if params["mode"] == "offline":
+                if params.get("external_backend"):
+                    width, height = text2img.OFFLINE_IMAGE_SIZES.get(params["size_label"], (512, 512))
+                    out_dir = text2img.image_output_dir()
+                    paths: list[str] = []
+                    t0 = time.perf_counter()
+                    for idx in range(max(1, int(params["count"]))):
+                        if cancel.is_set():
+                            raise CancelledError("已取消")
+                        progress(int(90 * idx / max(1, int(params["count"]))), f"外部后端生成第 {idx + 1}/{params['count']} 张…")
+                        seed = (params["seed"] + idx) if params["seed"] is not None else None
+                        res = sd_cpp.generate_image(
+                            params["prompt"],
+                            model=params["external_model"],
+                            output_dir=out_dir,
+                            negative_prompt=params["negative_prompt"],
+                            width=width, height=height, steps=params["steps"], seed=seed,
+                            cancel_event=cancel,
+                        )
+                        paths.extend(res.get("paths", []))
+                    elapsed = round(time.perf_counter() - t0, 1)
+                    return {
+                        "paths": paths, "seed": params["seed"], "width": width, "height": height,
+                        "steps": params["steps"], "seconds": elapsed, "mode": "external_sd_cpp",
+                        "backend": "stable-diffusion.cpp", "content_review": "prompt_rule",
+                    }
                 return text2img.generate_local_images(
                     params["prompt"],
                     negative_prompt=params["negative_prompt"],
@@ -427,7 +501,7 @@ class Text2ImgPage(BaseTaskPage):
             self._latest_paths = paths
             if paths:
                 self._show_preview(paths[0])
-            mode_label = "离线" if result.get("mode") == "offline" else "在线"
+            mode_label = {"offline": "离线", "external_sd_cpp": "外部 sd.cpp 后端"}.get(result.get("mode"), "在线")
             detail = f"{mode_label} · {result.get('seconds', 0)} 秒 · 种子 {result.get('seed')}"
             if result.get("width"):
                 detail += f" · {result.get('width')}×{result.get('height')} · {result.get('steps')} 步"
@@ -487,6 +561,7 @@ class Text2ImgPage(BaseTaskPage):
             self.offline_btn, self.online_btn, self.prompt_edit, self.negative_edit,
             self.model_combo, self.model_manage_btn, self.size_combo, self.count_spin,
             self.steps_spin, self.cfg_spin, self.seed_spin, self.lcm_check, self.lcm_btn,
+            self.external_check, self.external_model_edit, self.external_browse_btn,
             self.generate_btn,
         ]
 
@@ -504,3 +579,7 @@ class Text2ImgPage(BaseTaskPage):
         if hasattr(self, "lcm_btn"):
             self.lcm_btn.setEnabled(not busy and offline)
             self.lcm_check.setEnabled(not busy and offline and text2img.lcm_available())
+        if hasattr(self, "external_check"):
+            self.external_check.setEnabled(not busy and offline)
+            self.external_model_edit.setEnabled(not busy and offline and self.external_check.isChecked())
+            self.external_browse_btn.setEnabled(not busy and offline and self.external_check.isChecked())
