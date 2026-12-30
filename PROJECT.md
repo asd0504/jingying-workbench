@@ -191,4 +191,10 @@
   - 真实 E2E 使用 RandomUser 公开示例肖像 `women/68.jpg`，128×128 主动降为 64×64、JPEG q18；YuNet 检测 1 张脸，CodeFormer 真实加载推理成功，输出尺寸一致，平均像素差 4.653。对比证据归档在 `outputs/samples/codeformer/2026-12-30-real-e2e/`（该目录为本地产物，不入库）。受同时进行的安装包解压磁盘竞争影响，脚本记录耗时约 1,039.6 秒，不代表独占性能基准。
   - 安装包静默安装到 `J:\Programs\JingYing-v0.11.1-smoke`：退出码 0，清单版本 0.11.1/569，`_internal\models` 不存在，CodeFormer 许可证和更新器存在；安装版 offscreen 启动 25 秒存活。随后静默卸载退出码 0，安装目录与 `HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\JingYing` 均清除。
   - 仍未覆盖：侧脸/多人重叠/老照片划痕等复杂样本、统一模型下载弹窗 GUI 走查、冻结安装包内点击 CodeFormer 的 GUI 推理、干净系统跨电脑抽测、线上 Release/更新源发布和 `git push`。
-  - 构建计划第 3 节进度更新为 44/48；本批 CodeFormer、测试、文档、进度表和构建脚本修正随后形成本地 Git 提交。
+  - 构建计划第 3 节进度更新为 44/48；本批 CodeFormer、测试、文档、进度表和构建脚本修正随后形成本地 Git 提交 `e86bc0c`。
+
+- 2026-12-30 19:12：v0.11.1 GitHub 仓库与 Release 发布：
+  - 创建公开仓库 `https://github.com/asd0504/jingying-workbench`，本地 `master` 分支更名为 `main` 并推送 14 个提交；`v0.11.1` 标签已推送。
+  - 发布正式 Release `https://github.com/asd0504/jingying-workbench/releases/tag/v0.11.1`。安装包资产实际上传名为 `JingYing-Workbench-0.11.1-Setup.exe`（GitHub Release 资产名会把中文文件名规范化为 `-`），中文展示标签为「净影工作台 0.11.1 Windows 安装包」；资产大小 2,003,938,437 字节，SHA256 与本地一致，HEAD 下载校验返回 200 且 `Content-Length` 一致。
+  - 发布过程中因脚本文件名兼容问题产生过一个空草稿（release id `503799419`），已确认无资产后删除；正式 Release id 为 `503799914`。
+  - `dist/release/latest.json` 与 `files/` 硬链接增量目录仍只在本地准备完成；尚未配置 HTTPS 静态更新源，未发布应用内增量更新。
