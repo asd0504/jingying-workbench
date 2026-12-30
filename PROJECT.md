@@ -168,3 +168,27 @@
   - 许可证核对：CodeFormer 官方 `LICENSE` 为 NTU S-Lab License 1.0，仅明确允许非商用源码/二进制使用与再分发，商用需联系作者；官方未单独授予预训练权重商用许可，检测、人脸解析、Real-ESRGAN 等辅助组件/权重仍需逐项保留许可声明。GFPGAN 顶层虽为 Apache-2.0，但 LICENSE 明确排除第三方组件，其中 NVIDIA StyleGAN2 相关条款限定研究/评估等非商用用途、DFDNet 为 CC BY-NC-SA 4.0，完整官方管线不能视为可直接商用。
   - 用户确认选择 **CodeFormer 路线**：后续如实现，仅作为用户自行下载权重的可选实验能力，不随安装包分发、不默认下载；下载前展示非商用许可、来源、SHA256 与授权确认，设置/模型审查中标记 `non_commercial`。功能定位限定为本人或已授权的老照片/低清人脸增强修复，不宣传为“还原被马赛克销毁的信息”或绕过隐私遮挡；处理他人人脸前提示取得单独同意，输出标注 AI 生成/增强。
   - 本次仅把选型结论与此前补齐的 `models/README.md`（`yunet-face`、`rapidocr-v4` 下载/校验/许可说明）纳入 v0.9.0–v0.11.0 综合提交；CodeFormer 引擎、模型注册、UI 与测试尚未实现，不提前标记完成。
+
+- 2026-12-30 下午：v0.11.1 CodeFormer 授权人脸增强首版实现（未提交）：
+  - 新增 `app/engines/vendor/codeformer_arch.py` 与官方 `CODEFORMER_LICENSE.txt`：从官方 VQGAN/CodeFormer 推理结构裁剪 BasicSR registry、判别器、训练损失和 Gumbel 等未用依赖，保留参数模块名以便加载官方 `codeformer.pth`；本地实例化约 94,112,707 参数。
+  - 新增 `app/engines/face_restore.py`：YuNet 五点关键点、FFHQ 512 相似变换对齐、CodeFormer `w=fidelity, adain=True` 延迟推理、椭圆羽化掩码逆变换贴回、多人脸逐张处理、进度/取消、图片文件往返与 alpha 保留；复用隐私模块图片读写。
+  - `scripts/download_models.py` 注册 `codeformer-v010`（376,637,898 B，GitHub Release v0.1.0，`face_restore` 分类，NTU S-Lab License 1.0 非商用），`FEATURE_MODELS["face_restore"]` 与 YuNet `face` 关键点依赖；`ALL_MODEL_KEYS` 变为 12。SHA256 `1009e537e0c2a07d4cabce6355f53cb66767cd4b4297ec7a4a64ca4b8a5684b7` 暂来自第三方社区清单，因官方直连约 30–40 KB/s 主动停止下载，尚未在本机完整下载并独立复核。
+  - 快速高清页新增第三模式「授权人脸增强（CodeFormer，实验）」：保真度 0–1（默认 0.5）、素材授权勾选、仅图片、CodeFormer/YuNet 分别按需确认下载、输出后缀 `_face_restore`、前后对比和 AI 生成提示；设置页与主窗口 tooltip 同步说明；`build_windows.ps1` 增加 engine/vendor 隐藏导入。未接批量、小组联动、视频逐帧、Real-ESRGAN 背景增强和人脸解析。
+  - 新增 `tests/test_face_restore.py` 8 例（注册/安全快速审查、对齐、羽化贴回、多人脸与进度、无人脸、取消、文件往返、UI 授权与视频禁用）；更新 `tests/test_v010.py` 高清模式数 2→3。全量 `QT_QPA_PLATFORM=offscreen pytest -q`：**169 passed, 8 skipped in 58.44s**。真实权重推理、真实人脸端到端效果、冻结打包和安装包尚未验证/重建。
+  - 版本号升至 **0.11.1**（`app/__init__.py`、`pyproject.toml`、`app/mcp_server.py`）；README、`models/README.md`、`docs/ARCHITECTURE.md` 第 19 节已同步合规边界、模型信息、限制与测试结果。改动尚未 git commit。
+
+- 2026-12-30 傍晚：v0.11.1 Windows 冻结构建与安装包完成（未提交、未发布更新源）：
+  - `scripts/build_windows.ps1` 构建成功：PyInstaller COLLECT 完成，`prune_dist.py` 删除 6,344 个文件/缓存目录、释放 144.7 MB（4,900.5 → 4,755.8 MB）；更新器、`file_manifest.json` 与 `dist/release/latest.json` 均生成。构建日志：`J:\dev\.cache\logs\jingying-0.11.1-build.log`。
+  - 构建后发现 CodeFormer 许可证原文未作为数据文件收集；已在 `build_windows.ps1` 增加 `app/engines/vendor/CODEFORMER_LICENSE.txt` → `licenses/codeformer` 的 `--add-data`，并对当前冻结目录补入同一文件后重算清单。最终 `dist\JingYing` 物理文件 570 个（清单受管文件 569 个，差额为清单自身），共 4,986,934,800 字节；`_internal\models` 不存在，`_internal\licenses\codeformer\CODEFORMER_LICENSE.txt` 与更新器存在。
+  - PyInstaller xref 依赖图包含 `app.engines.face_restore`、`app.engines.vendor.codeformer_arch`；冻结版 offscreen 启动 25 秒存活，stdout/stderr 均为 0 字节。因 CodeFormer 为点击后延迟导入，本次未在冻结包内执行真实权重推理。
+  - `scripts/build_installer.ps1` 生成 `dist\净影工作台-0.11.1-安装包.exe`：2,003,938,437 字节（1.866 GiB），SHA256 `d3056ce465bddf408c0daab15009b1b06052d839a6c3a469033e4f21fb12bb33`；`payload.7z`（2,002,583,157 字节）7z 完整性测试通过，许可证可从载荷中解压，载荷不含 `_internal\models`。旧 `净影工作台-0.11.0-安装包.exe` 保留。
+  - 构建脚本自动把 `dist/release/latest.json` 生成为 0.11.1/569 个受管文件；构建前 0.11.0 清单备份为 `dist/release/latest-0.11.0-before-v0.11.1-build.json`。尚未上传/发布线上更新源，尚未执行静默安装、安装后启动和卸载冒烟。
+  - 构建计划已回填：`docs/V0.11.1-CodeFormer构建计划.md`。
+
+- 2026-12-30 18:05：v0.11.1 真实模型与安装卸载复验通过，并完成本地提交准备：
+  - YuNet 下载到 `J:\dev\.cache\tmp\models_v0111_test\face_detection_yunet_2023mar.onnx`（232,589 字节，SHA256 `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4`）。
+  - CodeFormer 从官方 Release 下载到 `J:\dev\.cache\tmp\models_v0111_test\codeformer.pth`：376,637,898 字节，SHA256 `1009e537e0c2a07d4cabce6355f53cb66767cd4b4297ec7a4a64ca4b8a5684b7`；下载器 `--check` 与 `audit_model(deep=True)` 均通过，无错误/警告。
+  - 真实 E2E 使用 RandomUser 公开示例肖像 `women/68.jpg`，128×128 主动降为 64×64、JPEG q18；YuNet 检测 1 张脸，CodeFormer 真实加载推理成功，输出尺寸一致，平均像素差 4.653。对比证据归档在 `outputs/samples/codeformer/2026-12-30-real-e2e/`（该目录为本地产物，不入库）。受同时进行的安装包解压磁盘竞争影响，脚本记录耗时约 1,039.6 秒，不代表独占性能基准。
+  - 安装包静默安装到 `J:\Programs\JingYing-v0.11.1-smoke`：退出码 0，清单版本 0.11.1/569，`_internal\models` 不存在，CodeFormer 许可证和更新器存在；安装版 offscreen 启动 25 秒存活。随后静默卸载退出码 0，安装目录与 `HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\JingYing` 均清除。
+  - 仍未覆盖：侧脸/多人重叠/老照片划痕等复杂样本、统一模型下载弹窗 GUI 走查、冻结安装包内点击 CodeFormer 的 GUI 推理、干净系统跨电脑抽测、线上 Release/更新源发布和 `git push`。
+  - 构建计划第 3 节进度更新为 44/48；本批 CodeFormer、测试、文档、进度表和构建脚本修正随后形成本地 Git 提交。

@@ -480,13 +480,16 @@ def test_hd_page_ai_mode_toggle(qapp) -> None:
     from app.ui.pages.hd_page import QuickHdPage
 
     page = QuickHdPage()
-    assert page.mode_combo.count() == 2
+    assert page.mode_combo.count() == 3
     assert page.ai_model_combo.itemData(0) == "real-esrgan-x4plus"
     assert page.hd_btn.text().startswith("快速高清")
     page.mode_combo.setCurrentIndex(1)
     assert page.hd_btn.text().startswith("AI 超分")
     assert page._is_ai_mode()
     assert hasattr(page, "compare_btn") and not page.compare_btn.isEnabled()
+    page.mode_combo.setCurrentIndex(2)
+    assert page.mode_combo.currentData() == "face"
+    assert page.face_consent_check.isEnabled()
     page.deleteLater()
 
 

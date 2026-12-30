@@ -49,12 +49,14 @@
 | `real-esrgan-x4v3` | `realesr-general-x4v3.pth` ≈4.7 MiB | 快速高清 → AI 超分（轻量快速） | xinntao/Real-ESRGAN Release / BSD-3-Clause |
 | `yunet-face` | `face_detection_yunet_2023mar.onnx` 232,589 B | 隐私打码自动人脸检测 | OpenCV Zoo GitHub raw / Apache-2.0 |
 | `rapidocr-v4` | 目录 `rapidocr-v4/`（3 个 ONNX 共约 16.2 MiB） | OCR 自动选区、隐私打码敏感文字 | ModelScope `RapidAI/RapidOCR`（PP-OCRv4 mobile det/rec/cls）/ Apache-2.0 |
+| `codeformer-v010` | `codeformer.pth` 376,637,898 B（约 359 MiB） | 授权人脸增强（实验，仅图片） | GitHub `sczhou/CodeFormer` v0.1.0 / NTU S-Lab License 1.0，**仅非商用**；关键点另需 `yunet-face` |
 
 ```powershell
 .venv\Scripts\python.exe scripts\download_models.py --name real-esrgan-x4plus
 .venv\Scripts\python.exe scripts\download_models.py --name real-esrgan-x4v3
 .venv\Scripts\python.exe scripts\download_models.py --name yunet-face
 .venv\Scripts\python.exe scripts\download_models.py --name rapidocr-v4
+.venv\Scripts\python.exe scripts\download_models.py --name codeformer-v010
 ```
 
 ## 后续计划（尚未接入）
@@ -62,8 +64,7 @@
 | 模型 | 约大小 | 用途 | 官方仓库（使用前核对许可） |
 | --- | --- | --- | --- |
 | ProPainter | 数百 MB | 视频时空修复（精细模式，6GB 需低分辨率/短 chunk） | `sczhou/ProPainter` |
-| CodeFormer | ≈0.36 GB | 去码修复 / 人脸修复（高保真生成，许可证待确认） | `sczhou/CodeFormer` |
-| GFPGAN v1.4 | ≈0.35 GB | 去码修复 / 人脸修复轻量备选（许可证待确认） | `TencentARC/GFPGAN` |
+| GFPGAN v1.4 | ≈0.35 GB | 人脸修复轻量备选；完整官方管线含 NVIDIA/DFDNet 非商用组件，暂未接入 | `TencentARC/GFPGAN` |
 
 注意：
 - 各模型许可不同（研究/非商用条款需逐一核对）；发布安装包默认不内置任何模型权重（`rapidocr_onnxruntime` pip 包自带的 3 个 ONNX 模型在构建后由 `scripts/prune_dist.py` 裁剪，点击功能时再按需下载）。

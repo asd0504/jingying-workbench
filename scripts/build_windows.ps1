@@ -30,7 +30,11 @@ if ($LASTEXITCODE -ne 0) {
 
 $icon = Join-Path $Root "assets\jingying.ico"
 $assetsDir = Join-Path $Root "assets"
+$codeformerLicense = Join-Path $Root "app\engines\vendor\CODEFORMER_LICENSE.txt"
 $mainPy = Join-Path $Root "app\main.py"
+if (-not (Test-Path -LiteralPath $codeformerLicense)) {
+    throw "缺少 CodeFormer 许可证原文：$codeformerLicense"
+}
 $argsList = @(
     "-m", "PyInstaller",
     "--noconfirm",
@@ -42,6 +46,7 @@ $argsList = @(
     "--workpath", (Join-Path $Root "build\pyinstaller"),
     "--specpath", (Join-Path $Root "build\spec"),
     "--add-data", "$assetsDir;assets",
+    "--add-data", "$codeformerLicense;licenses\codeformer",
     "--hidden-import", "scripts",
     "--hidden-import", "scripts.download_models",
     "--hidden-import", "app.mcp_server",
@@ -55,6 +60,8 @@ $argsList = @(
     "--hidden-import", "app.engines.ocr",
     "--hidden-import", "app.engines.privacy",
     "--hidden-import", "app.engines.tracker",
+    "--hidden-import", "app.engines.face_restore",
+    "--hidden-import", "app.engines.vendor.codeformer_arch",
     "--hidden-import", "app.ui.pages.privacy_page",
     "--hidden-import", "app.ui.ocr_dialog",
     "--hidden-import", "rapidocr_onnxruntime",

@@ -2,14 +2,14 @@
 
 本地优先的 Windows 桌面软件（Python 3.12 + PySide6 + PyTorch CUDA + FFmpeg），用于处理自己拥有版权或已获授权的图片 / 视频 / 文稿素材。
 
-> 当前阶段：**v0.11.0 · 十五模块在线+离线工作台**（新增 OCR 自动选区、移动水印跟踪、隐私打码页；延续 v0.10.0 的前后对比、长视频断点续跑、文稿差异高亮、AI 超分 Real-ESRGAN）（去水印 / 快速高清 / 格式转换 / 分离音视频 / AI 换装 / 文稿净化 / 批量处理 / 小组联动 / 视频生成 / 文生图 / **对话助手** / **模型部署** / 设置与模型 / API 与 MCP / **隐私打码**），含六套主题、最近文件、全局拖放分派、单实例唤起、NVIDIA **4–24GB 六档显存自适应**（4/6/8/12/16/24GB，覆盖 RTX 3050 Laptop / 4050 Laptop / 5060 桌面端与笔记本 / 3060 12G / 4080 16G / 4090 24G）、统一模型选择与按需下载（不随安装包分发、不自动下载、下载前安全审查与许可证确认）、模型安全审查（来源白名单 / SHA256 / safetensors 头与 pickle 静态扫描）、模型本体内容审查（SD1.5 safety_checker + 提示词规则）、双模式视频生成与文生图（文生图可选外部 stable-diffusion.cpp 后端）、本地 Ollama + 在线 API 双模式对话助手、外部后端部署助手、GitHub Device Flow 登录与 Releases 更新源、通用应用内更新（HTTPS/本地/GitHub 清单 + 文件级增量 + 回滚）、分组侧栏重排版与页面懒加载、旧更新/缓存清理与构建产物裁剪。架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，工作记忆见 [PROJECT.md](PROJECT.md)，在线+离线方案见 [docs/ONLINE_OFFLINE_PLAN.md](docs/ONLINE_OFFLINE_PLAN.md)，MCP 接入见 [docs/MCP_PLUGIN.md](docs/MCP_PLUGIN.md)，打包与更新见 [docs/PACKAGING.md](docs/PACKAGING.md)。
+> 当前阶段：**v0.11.1 · 十五模块在线+离线工作台**（在 v0.11.0 的 OCR 自动选区、移动水印跟踪、隐私打码页之后，新增 CodeFormer 授权人脸增强实验入口；延续 v0.10.0 的前后对比、长视频断点续跑、文稿差异高亮、AI 超分 Real-ESRGAN）（去水印 / 快速高清 / 格式转换 / 分离音视频 / AI 换装 / 文稿净化 / 批量处理 / 小组联动 / 视频生成 / 文生图 / **对话助手** / **模型部署** / 设置与模型 / API 与 MCP / **隐私打码**），含六套主题、最近文件、全局拖放分派、单实例唤起、NVIDIA **4–24GB 六档显存自适应**（4/6/8/12/16/24GB，覆盖 RTX 3050 Laptop / 4050 Laptop / 5060 桌面端与笔记本 / 3060 12G / 4080 16G / 4090 24G）、统一模型选择与按需下载（不随安装包分发、不自动下载、下载前安全审查与许可证确认）、模型安全审查（来源白名单 / SHA256 / safetensors 头与 pickle 静态扫描）、模型本体内容审查（SD1.5 safety_checker + 提示词规则）、双模式视频生成与文生图（文生图可选外部 stable-diffusion.cpp 后端）、本地 Ollama + 在线 API 双模式对话助手、外部后端部署助手、GitHub Device Flow 登录与 Releases 更新源、通用应用内更新（HTTPS/本地/GitHub 清单 + 文件级增量 + 回滚）、分组侧栏重排版与页面懒加载、旧更新/缓存清理与构建产物裁剪。架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，工作记忆见 [PROJECT.md](PROJECT.md)，在线+离线方案见 [docs/ONLINE_OFFLINE_PLAN.md](docs/ONLINE_OFFLINE_PLAN.md)，MCP 接入见 [docs/MCP_PLUGIN.md](docs/MCP_PLUGIN.md)，打包与更新见 [docs/PACKAGING.md](docs/PACKAGING.md)。
 
 ## 已实现功能（左侧导航）
 
 | 模块 | 能做什么 | 核心引擎 |
 | --- | --- | --- |
 | **去水印** | 图片矩形/画笔/橡皮擦 + 视频固定选区；LaMa 局部补全，光流时序平滑；保留原音轨；进度/取消；**OCR 自动选区（v0.11.0）** 视频多帧抽样聚类、按「靠边/短文本/小字号」打分并弹窗勾选；**移动水印跟踪（v0.11.0）** 以首帧选区为模板逐帧跟随修复（为保证轨迹连续不做分片断点续跑） | `app/engines/lama.py`、`ocr.py`、`tracker.py`、`video_pipeline.py` |
-| **快速高清** | 双模式：**快速高清**按短边（1080/1440/2160）或 1.1–4.0× 倍率 Lanczos 重采样放大，可选轻度锐化；**AI 超分（v0.10.0）** 支持 Real-ESRGAN x4plus（通用写实质量，≈64 MiB）与 realesr-general-x4v3（轻量快速，≈4.7 MiB）本地分块推理，FP16 CUDA、4GB 显存自动小分块，图片与视频均可（视频保留原音轨、长视频 30 秒分片断点续跑），模型仍按需下载 | `app/engines/quick_hd.py`、`superres.py` |
+| **快速高清 / 人脸增强** | 三种模式：**快速高清**按短边或倍率 Lanczos 重采样；**AI 超分（v0.10.0）** 使用 Real-ESRGAN x4plus/x4v3，图片与视频均可；**授权人脸增强（v0.11.1 实验）** 使用 CodeFormer + YuNet 五点对齐处理已授权图片，可调保真度并做羽化贴回，输出标注为 AI 增强结果；CodeFormer 为非商用模型，不支持视频和批量，也不是马赛克还原 | `quick_hd.py`、`superres.py`、`face_restore.py`、`vendor/codeformer_arch.py` |
 | **格式转换** | 图片 PNG/JPG/WebP/AVIF/TIFF/BMP；音频 MP3/M4A/WAV/FLAC/OGG/Opus/WMA；视频 **MP4/MOV/MKV/M4V/WebM/AVI/FLV/WMV/MPG/TS/GIF** 与提取音频；**文稿 DOCX/TXT/MD/HTML/RTF 互转**（旧版 `.doc` 除外）；音视频可快速无损换容器，不兼容自动重编码 | `app/engines/convert.py`、`doc_convert.py` |
 | **分离音视频** | 导出无声 MP4（优先 `-c:v copy`），导出音频（保持原编码或转 MP3/M4A/WAV/FLAC/Opus），多音轨选择；不覆盖已有文件 | `app/engines/av_split.py` |
 | **AI 换装** | **仅限 AI 生成图**（须勾选确认；自动检测 SD/ComfyUI/Midjourney/即梦等元数据线索）；画笔/矩形蒙版 + 服装描述，本地换装重绘衣物，蒙版外保持原图；默认 SD1.5 Inpainting，可在设置页切换 RealisticVision 写实包或 SDXL 高质包（实验性，≥8GB），可选 LCM-LoRA 加速；按显卡档位自动选择 512/640/768px 与步数，OOM 自动降分辨率 | `app/engines/outfit.py`、`app/runtime/gpu_profile.py` |
@@ -17,18 +17,20 @@
 | **批量处理** | 多文件 / 递归文件夹队列；工作流：快速高清、格式转换、文稿净化、分离音视频、**AI 超分（v0.10.0）**、**隐私打码（v0.11.0）**，以及固定串联预设「图片高清 1080p → WebP」「文稿净化 → HTML」；支持暂停（当前文件完成后）/取消/失败项重试、逐条状态与错误原因、统一输出目录与一键打开；`.jingying.json` 工程保存文件清单/工作流/参数/输出目录 | `app/engines/batch.py`、`batch_page.py` |
 | **小组联动** | 发起局域网小组：显示局域网地址 + 6 位房间码；同一 Wi‑Fi 的手机/电脑用浏览器加入、选分工、拖拽上传素材（支持批量处理全部格式，默认单文件上限 2 GB）；发起端查看成员并调整其分工，把上传文件分配给成员并指定功能（去水印/快速高清/格式转换/文稿净化/文稿→HTML/分离音视频/高清→WebP/AI 换装/质检整理/**AI 超分/隐私打码（自动或人工确认）**）；自动任务一键处理并把结果回传给成员下载，人工任务可在对应功能页打开或手动标记完成；会话持久化到 `outputs/group_session/` | `app/engines/group.py`、`group_page.py` |
 | **隐私打码（v0.11.0）** | 图片/视频自动人脸（OpenCV YuNet，约 227 KB）与 OCR 敏感文字（手机号/身份证号/银行卡号/邮箱/车牌号）检测，可叠加手动区域 `x,y,w,h`；马赛克 / 高斯模糊 / 纯色遮挡三种样式；图片保留 alpha、视频保留原音轨；支持前后对比与打开输出位置；模型不随包分发，点功能时按需下载 | `app/engines/privacy.py`、`ocr.py`、`pages/privacy_page.py` |
-| **设置与模型** | 查看运行环境（版本/GPU 档位/FFmpeg/模型目录）；显卡档位自动/手动覆盖（**4GB/6GB/8GB/12GB/16GB/24GB+ 六档**，兼容旧 low/mid/high）；AI 换装模型切换；**11 个模型包**（含 Real-ESRGAN x4plus / x4v3、YuNet 人脸、RapidOCR 中文 OCR）按需下载/SHA256 校验（LaMa、SD1.5 Inpaint/SD1.5 Base、LCM-LoRA、RealisticVision、SDXL、Wan 2.1，**全部不自动下载**）；模型目录可迁移；临时目录设置；诊断导出（含显存档位/外部后端/存储占用）；**GitHub 接入**（Device Flow 登录、Releases 检查、设为更新源）；**存储与缓存清理**；**应用内更新**（HTTPS / 本地 / `github:owner/repo` `latest.json`，增量下载、退出后替换、失败回滚，可选每 24h 自动检查） | `app/engines/model_manager.py`、`app/runtime/gpu_profile.py`、`app/runtime/updater.py`、`app/engines/github_integration.py`、`app/runtime/housekeeping.py`、`settings_page.py` |
+| **设置与模型** | 查看运行环境（版本/GPU 档位/FFmpeg/模型目录）；显卡档位自动/手动覆盖（**4GB/6GB/8GB/12GB/16GB/24GB+ 六档**，兼容旧 low/mid/high）；AI 换装模型切换；**12 个模型包**（含 Real-ESRGAN x4plus / x4v3、YuNet 人脸关键点、RapidOCR 中文 OCR、CodeFormer 非商用人脸增强）按需下载/SHA256 校验（LaMa、SD1.5 Inpaint/SD1.5 Base、LCM-LoRA、RealisticVision、SDXL、Wan 2.1，**全部不自动下载**）；模型目录可迁移；临时目录设置；诊断导出（含显存档位/外部后端/存储占用）；**GitHub 接入**（Device Flow 登录、Releases 检查、设为更新源）；**存储与缓存清理**；**应用内更新**（HTTPS / 本地 / `github:owner/repo` `latest.json`，增量下载、退出后替换、失败回滚，可选每 24h 自动检查） | `app/engines/model_manager.py`、`app/runtime/gpu_profile.py`、`app/runtime/updater.py`、`app/engines/github_integration.py`、`app/runtime/housekeeping.py`、`settings_page.py` |
 | **API 与 MCP** | 配置 OpenAI 兼容 Base URL / 模型 / API Key（Key 存 Windows 凭据管理器），测试连接与对话；配置**视频生成服务**（默认火山方舟 Seedance，可灵/即梦/自定义预留）与**文生图服务**（默认火山方舟 Seedream，OpenAI 兼容；可灵/即梦预留）各自的 Provider / Base URL / 模型 ID / Key；把工作台离线能力作为 **MCP 插件**（`python -m app.mcp_server`，8 个工具）提供给外部 AI 客户端 | `app/engines/api_settings.py`、`app/mcp_server.py` |
 | **视频生成（v0.8.0）** | 豆包 Seedance 风格排版：左侧提示词/负向提示词/参数，右侧预览与任务历史；**离线本地** Wan 2.1 T2V-1.3B（480p · 5 秒 · 16fps · 无声，6GB 显存逐层 offload）；**在线云端**火山方舟 Seedance 任务式 API（创建→轮询→下载到本地）；首次在线生成费用确认；进度阶段/取消/重试/播放/打开位置；模型按需下载；生成后释放显存 | `app/engines/video_gen.py`、`video_page.py` |
 | **文生图（v0.8.0 / v0.9.0）** | 双模式：**离线本地** SD1.5 基础模型（标准 4 通道 UNet，FP16 约 2.1 GB）+ 可选 LCM-LoRA 4–8 步加速，亦可勾选**外部 stable-diffusion.cpp 后端**（自选 GGUF/ckpt 模型，适配更低显存/CPU）；**在线云端**火山方舟 Seedream / OpenAI 兼容 `/images/generations`；比例/张数 1–4/步数/CFG/种子；结果画廊预览与历史；首次在线生成费用确认；输出 `outputs/text2img/` | `app/engines/text2img.py`、`sd_cpp.py`、`text2img_page.py` |
-| **统一模型选择与下载（v0.8.0）** | 点击去水印 / 视频生成 / 文生图 / LCM 加速包且模型未就绪时弹出统一窗口：名称、用途、体积、许可、显存档位、磁盘剩余与预计下载量，空间不足禁止下载；用户点「下载并使用」才下载并校验（`.part` 续传、可取消）；已有可用模型直接选用；每模块记住选择，设置页统一管理 11 个模型包 | `app/ui/model_dialog.py`、`app/engines/model_manager.py` |
+| **统一模型选择与下载（v0.8.0）** | 点击去水印 / 视频生成 / 文生图 / LCM 加速包且模型未就绪时弹出统一窗口：名称、用途、体积、许可、显存档位、磁盘剩余与预计下载量，空间不足禁止下载；用户点「下载并使用」才下载并校验（`.part` 续传、可取消）；已有可用模型直接选用；每模块记住选择，设置页统一管理 12 个模型包 | `app/ui/model_dialog.py`、`app/engines/model_manager.py` |
 | **对话助手（v0.9.0）** | 本地 Ollama（无需 Key，默认 `http://127.0.0.1:11434/v1`）与在线 OpenAI 兼容 API 双模式；模型列表刷新、快捷指令（推荐模型/解释功能/整理工作流/写提示词）、会话历史、清空、Ctrl+Enter 发送；在线模式复用「API 与 MCP」页 Key，密钥不落盘 | `app/engines/chat.py`、`chat_page.py` |
 | **模型部署（v0.9.0）** | NVIDIA 4–24GB 六档显存矩阵与按档位推荐模型；检测 Ollama / stable-diffusion.cpp / ComfyUI 并配置路径；展示内置/外部/目录模型与部署步骤；**全部模型和外部运行时都不会自动下载** | `app/engines/model_catalog.py`、`deploy.py`、`sd_cpp.py`、`deploy_page.py` |
 | **重排版与性能（v0.9.0）** | 侧栏按「处理工具 / 创作 / 效率 / 系统」分组，v0.9.0 起 14 页、v0.11.0 起 15 页（末尾新增隐私打码）；除去水印外页面首次进入时才实例化（懒加载），主窗口启动不导入 torch/diffusers/transformers；设备摘要优先走 nvidia-smi；设置页新增 GitHub 登录/Release 检查/设为更新源、存储占用统计与旧更新/缓存清理；构建脚本排除无用模块并裁剪 `__pycache__`、`.pdb/.lib`、重复 `.py`、torch 头文件/CMake/测试目录、`PySide6/translations`、`scipy`（本版实测释放 199.3 MB，发行目录 4.60 GB，安装包 1.86 GB） | `main_window.py`、`device.py`、`github_integration.py`、`housekeeping.py`、`scripts/prune_dist.py` |
 
 **v0.10.0 新增**：去水印、快速高清、格式转换页的「前后对比…」（分屏 / 并排 / 按住看原图 / 缩放拖动）；去水印与 AI 超分长视频 30 秒分片断点续跑（`.jingying-chunks` 检查点，取消/中断保留已完成分片）；文稿净化「差异高亮」标签页与 HTML 差异报告导出；快速高清页「快速高清 / AI 超分」双模式（Real-ESRGAN x4plus / x4v3 按需下载），AI 超分接入批量处理与小组联动（工作流 `ai_superres`）。
 
-**v0.11.0 新增**：去水印页「OCR 自动选区」（RapidOCR PP-OCRv4，按需下载约 16.2 MB，多帧聚类 + 边角/短文本/小字号启发式打分 + 候选勾选对话框）与「移动水印跟踪」开关（首帧选区模板逐帧跟随、速度外推与丢失保护，移动模式下不做分片断点续跑）；新增「隐私打码」页（YuNet 自动人脸 + OCR 敏感文字 + 手动区域，马赛克/高斯模糊/纯色遮挡，图片与视频保留原音轨，支持前后对比）；批量处理新增 `privacy_mask` 自动工作流、小组联动新增自动/人工隐私打码分工；模型注册表新增 `yunet-face` 与 `rapidocr-v4`，仍按需下载不随包分发。**去码修复（CodeFormer/GFPGAN）因许可证与合规选型尚未确认，未纳入本版。**
+**v0.11.0 新增**：去水印页「OCR 自动选区」（RapidOCR PP-OCRv4，按需下载约 16.2 MB，多帧聚类 + 边角/短文本/小字号启发式打分 + 候选勾选对话框）与「移动水印跟踪」开关（首帧选区模板逐帧跟随、速度外推与丢失保护，移动模式下不做分片断点续跑）；新增「隐私打码」页（YuNet 自动人脸 + OCR 敏感文字 + 手动区域，马赛克/高斯模糊/纯色遮挡，图片与视频保留原音轨，支持前后对比）；批量处理新增 `privacy_mask` 自动工作流、小组联动新增自动/人工隐私打码分工；模型注册表新增 `yunet-face` 与 `rapidocr-v4`，仍按需下载不随包分发。CodeFormer/GFPGAN 去码/人脸修复在 v0.11.0 发布时未纳入；v0.11.1 已按用户确认选择 CodeFormer 非商用路线补入图片版授权人脸增强。
+
+**v0.11.1 增量（开发中）**：快速高清页新增「授权人脸增强（CodeFormer，实验）」模式；使用 YuNet 五点关键点做 FFHQ 512 对齐、CodeFormer 推理和羽化贴回，支持保真度参数、素材授权勾选、前后对比与输出提示；新增 `codeformer-v010` 模型注册（约 359 MB，NTU S-Lab License 1.0 非商用，不随安装包分发）和 `app/engines/vendor/codeformer_arch.py` 无 BasicSR 推理结构。当前不支持视频、批量、GFPGAN 和官方人脸解析背景融合；新增 8 个测试并更新高清页模式断言，全量 **169 passed, 8 skipped**，但真实权重下载/推理尚未在本机完成端到端验证。
 
 **界面与效率（v0.5.0）**：六套主题（极简白/奶油杏/雾霭蓝/森屿绿/暮霞紫/静夜黑）并补齐表格/菜单样式；左侧「最近文件」菜单（最多 8 条，QSettings 记忆）；单个图片/视频/音频/文稿/GIF 拖入自动分派到对应页面，多个文件或文件夹拖入直接进入批量队列；各任务页完成后可「打开输出位置」；重复双击快捷方式只保留一个实例并唤起已有窗口。GIF 动图统一按视频处理（格式转换/快速高清/批量不再当静态图）。
 
@@ -56,8 +58,9 @@ cd J:\dev\watermark-mosaic-studio
 - `models/real-esrgan-x4plus.pth`：Real-ESRGAN x4plus AI 超分（≈64 MiB，BSD-3-Clause）
 - `models/realesr-general-x4v3.pth`：Real-ESRGAN x4v3 轻量 AI 超分（≈4.7 MiB，BSD-3-Clause）
 - `models/wan21-t2v-1.3b/`：离线 Wan 2.1 T2V-1.3B Diffusers fp32 分片（19 个文件，≈26.9 GiB，含 T5 编码器）
-- `models/face_detection_yunet_2023mar.onnx`：OpenCV YuNet 人脸检测（约 227 KB，Apache-2.0，用于隐私打码）
+- `models/face_detection_yunet_2023mar.onnx`：OpenCV YuNet 人脸检测与五点关键点（约 227 KB，Apache-2.0，用于隐私打码和人脸对齐）
 - `models/rapidocr-v4/`：RapidOCR PP-OCRv4 中英文 OCR（3 个 ONNX，约 16.2 MiB，Apache-2.0，用于 OCR 自动选区与敏感文字识别）
+- `models/codeformer.pth`：CodeFormer v0.1.0 生成式人脸增强（约 359 MiB，NTU S-Lab License 1.0，**仅限非商用/已授权素材**）
 
 ```powershell
 .venv\Scripts\python.exe scripts\download_models.py --list
@@ -68,8 +71,9 @@ cd J:\dev\watermark-mosaic-studio
 .venv\Scripts\python.exe scripts\download_models.py --name sdxl-inpaint              # 可选：≥8GB 显存实验性
 .venv\Scripts\python.exe scripts\download_models.py --name sd15-base                 # 离线文生图
 .venv\Scripts\python.exe scripts\download_models.py --name wan21-t2v-1.3b            # 离线文生视频（约 26.9 GiB）
-.venv\Scripts\python.exe scripts\download_models.py --name yunet-face                 # 隐私打码人脸检测（约 227 KB）
+.venv\Scripts\python.exe scripts\download_models.py --name yunet-face                 # 隐私打码 / 人脸关键点（约 227 KB）
 .venv\Scripts\python.exe scripts\download_models.py --name rapidocr-v4                 # OCR 自动选区 / 敏感文字（约 16.2 MB）
+.venv\Scripts\python.exe scripts\download_models.py --name codeformer-v010             # 授权人脸增强（约 359 MB，非商用）
 # 仅校验
 .venv\Scripts\python.exe scripts\download_models.py --name sd15-inpaint --check
 ```
@@ -131,7 +135,7 @@ $env:QT_QPA_PLATFORM='offscreen'
 
 - **去水印是 AI 补全，不是还原**：大面积遮挡、复杂纹理/人脸/文字可能留下痕迹。
 - 视频去水印支持**固定位置 ROI** 与 **v0.11.0 移动水印模板跟踪**（首帧选区逐帧跟随，目标被完全遮挡或大幅变形时可能丢失；移动跟踪模式为保证轨迹连续不做分片断点续跑）；ProPainter 精细引擎与逐帧轨迹预览尚未实现。
-- **快速高清**的普通模式是 Lanczos 插值放大（不会生成新细节）；**AI 超分**模式已接 Real-ESRGAN x4plus / x4v3（v0.10.0），不等于去码修复，复杂退化素材仍需人工检查。
+- **快速高清**的普通模式是 Lanczos 插值放大（不会生成新细节）；**AI 超分**模式已接 Real-ESRGAN x4plus / x4v3（v0.10.0）。**CodeFormer 人脸增强（v0.11.1）是生成式修复，只适用于本人/已授权的低清人脸，不能还原被马赛克或涂抹销毁的原始信息，也不用于绕过隐私保护；当前仅支持图片正脸、未接视频/批量，羽化贴回边界与复杂姿态仍可能不自然。**
 - **AI 换装**仅限 AI 生成图；若图片没有 AI 元数据，需用户自行勾选确认。SD1.5 对复杂姿势/多人物效果有限；在线换装 Provider 仅完成方案，尚未接入。
 - **文稿净化**仅支持 `.docx/.txt/.md`，不处理旧版 `.doc`；DOCX 输出为重建文档（A4/宋体小四/1.5 倍行距/首行缩进 2 字符），不带原图片、页眉页脚与水印。
 - **文稿**：`.docx/.txt/.md/.html/.htm/.rtf` 互转（输出 DOCX/TXT/MD/HTML/RTF）；形状/图片/批注/旧版 `.doc` 不保留；RTF→其他格式只提取纯文本（标题会降级为正文）；不处理旧版 `.doc`。
@@ -146,7 +150,7 @@ $env:QT_QPA_PLATFORM='offscreen'
 - 新增 `tests/test_v081.py`（12 例）：元数据审查、来源白名单、路径/可执行文件拦截、pickle 危险操作码、safetensors 头校验、下载前拦截、提示词审查、模型图像复核与抽样、离线文生图拦截/放行、许可证记录。全量测试 **76 passed, 8 skipped**。真实 safety_checker 权重未在本机下载，实际推理尚未实测（仅 fake checker 与 mock 测试）。
 - MCP 插件：本地 stdio 服务器，默认需要本机 Python 环境（`.venv`），不随 GUI 打包成单文件 exe。
 - **小组联动**：仅面向同一可信局域网（HTTP，无 TLS/账号体系，靠 6 位房间码限制加入）；默认保存目录在项目 `outputs/group_session/`；自动任务复用批量引擎的 8 个工作流（含 AI 超分与隐私打码），去水印与 AI 换装不在浏览器内运行，需在发起端功能页人工处理；成员手动更新状态仅限分配给本人的非自动任务。
-- **v0.11.0 已实现**：OCR 自动选区、移动水印模板跟踪、隐私打码（人脸/敏感文字/手动区域）、前后对比、文稿差异高亮、长视频断点续跑（去水印与 AI 超分）、AI 超分 Real-ESRGAN；**v0.11.0 安装包已重建** `dist\净影工作台-0.11.0-安装包.exe`（1.87 GB，含 v0.10.0/v0.11.0 全部新增功能，不含任何模型），源码全量测试 **161 passed, 8 skipped**，冻结版与静默安装启动冒烟通过。**去码修复（CodeFormer / GFPGAN）** 因许可证与合规选型未确认仍未实现，当前可用实时处理引擎为 Real-ESRGAN 超分与 LaMa/Mosaic 修复；打包与更新说明见 `docs/PACKAGING.md`。
+- **v0.11.0 已实现**：OCR 自动选区、移动水印模板跟踪、隐私打码（人脸/敏感文字/手动区域）、前后对比、文稿差异高亮、长视频断点续跑（去水印与 AI 超分）、AI 超分 Real-ESRGAN；**v0.11.0 安装包已重建** `dist\净影工作台-0.11.0-安装包.exe`（1.87 GB，含 v0.10.0/v0.11.0 全部新增功能，不含任何模型），源码全量测试 **161 passed, 8 skipped**，冻结版与静默安装启动冒烟通过。CodeFormer 图片版授权人脸增强已在 v0.11.1 开发分支接入（非商用、按需下载、授权确认）；GFPGAN 与视频/批量人脸增强仍未接入。打包与更新说明见 `docs/PACKAGING.md`。
 - 本机 GPU 为 RTX 4050 Laptop 6GB（中档）；RTX 5060 桌面端（8GB，高档，可选 SDXL）、5060 Laptop、3050 Laptop（低/中档）按实际显存自动分档并支持手动覆盖。依赖、缓存、模型和临时文件放在 `J:` 盘（C 盘空间紧张）；安装版模型默认在 `%LOCALAPPDATA%\JingYing\models`，建议在设置页改到 `J:` 盘。
 - 模型包**不默认下载**，也不随安装包分发；安装包只包含程序本体、FFmpeg/ffprobe 与更新器。
 - v0.7.0 未实测项：真实 HTTPS 托管更新的端到端升级、真实数 GB 模型包下载；GUI 手动安装/卸载界面点击（静默安装与启动已验证）。

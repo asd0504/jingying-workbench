@@ -58,7 +58,16 @@ MODELS = {
         "urls": [
             "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
         ],
-        "note": "OpenCV YuNet 人脸检测 ONNX（Apache-2.0，OpenCV Zoo，约 227 KB，SHA256 已核对）",
+        "note": "OpenCV YuNet 人脸检测与五点关键点 ONNX（Apache-2.0，OpenCV Zoo，约 227 KB，SHA256 已核对）",
+    },
+    "codeformer-v010": {
+        "filename": "codeformer.pth",
+        "size": 376637898,
+        "sha256": "1009e537e0c2a07d4cabce6355f53cb66767cd4b4297ec7a4a64ca4b8a5684b7",
+        "urls": [
+            "https://github.com/sczhou/CodeFormer/releases/download/v0.1.0/codeformer.pth",
+        ],
+        "note": "CodeFormer v0.1.0 生成式人脸增强（NTU S-Lab License 1.0，仅非商用；不含 YuNet，不随安装包分发）",
     },
 }
 
@@ -304,6 +313,7 @@ ALL_MODEL_KEYS = [
     "real-esrgan-x4plus",
     "real-esrgan-x4v3",
     "yunet-face",
+    "codeformer-v010",
     "sd15-inpaint",
     "lcm-lora-sdv1-5",
     "realisticvision-inpaint",
@@ -322,6 +332,7 @@ FEATURE_MODELS: dict[str, list[str]] = {
     "accelerator": ["lcm-lora-sdv1-5"],
     "outfit": ["sd15-inpaint", "realisticvision-inpaint", "sdxl-inpaint"],
     "superres": ["real-esrgan-x4plus", "real-esrgan-x4v3"],
+    "face_restore": ["codeformer-v010"],
     "ocr": ["rapidocr-v4"],
     "face": ["yunet-face"],
     "privacy": ["yunet-face", "rapidocr-v4"],
@@ -334,8 +345,9 @@ FEATURE_TITLES: dict[str, str] = {
     "accelerator": "LCM-LoRA 加速包",
     "outfit": "AI 换装",
     "superres": "AI 超分",
+    "face_restore": "授权人脸增强（CodeFormer）",
     "ocr": "OCR 自动选区",
-    "face": "人脸检测",
+    "face": "人脸检测与关键点",
     "privacy": "隐私打码（人脸 / 敏感文字识别）",
 }
 
@@ -433,7 +445,12 @@ def model_info(key: str) -> dict:
             "lama": ("LaMa 去水印模型", "watermark", "Apache-2.0"),
             "real-esrgan-x4plus": ("Real-ESRGAN x4plus AI 超分", "superres", "BSD-3-Clause"),
             "real-esrgan-x4v3": ("Real-ESRGAN general x4v3 AI 超分", "superres", "BSD-3-Clause"),
-            "yunet-face": ("YuNet 人脸检测", "privacy", "Apache-2.0"),
+            "yunet-face": ("YuNet 人脸检测与关键点", "privacy", "Apache-2.0"),
+            "codeformer-v010": (
+                "CodeFormer v0.1.0 授权人脸增强（非商用）",
+                "face_restore",
+                "NTU S-Lab License 1.0（非商用）",
+            ),
         }[key]
         return {
             "key": key,

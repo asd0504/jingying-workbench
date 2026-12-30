@@ -145,7 +145,7 @@ class MainWindow(QMainWindow):
         ]
         nav_tips = [
             "图片 / 视频去水印",
-            "Lanczos 快速放大到 1080p 等（不含 AI 超分）",
+            "快速放大、Real-ESRGAN 超分与 CodeFormer 授权人脸增强",
             "图片 / 音频 / 视频 / 文稿格式互转",
             "无损分离无声视频与音频",
             "仅限 AI 生成图的服装局部重绘",

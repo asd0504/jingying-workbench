@@ -53,8 +53,8 @@ class QuickHdPage(BaseTaskPage):
         outer.setSpacing(12)
         outer.addWidget(
             header_block(
-                "快速高清",
-                "快速高清：FFmpeg / Pillow 的 Lanczos 重采样，速度快、零模型下载；AI 超分：Real-ESRGAN 分块推理，模型按需下载。",
+                "快速高清 / 人脸增强",
+                "快速高清使用 Lanczos 重采样；AI 超分使用 Real-ESRGAN；授权人脸增强使用 CodeFormer 修复低清人脸。模型均按需下载，CodeFormer 仅限非商用授权素材。",
             )[0]
         )
         body = QHBoxLayout()
@@ -84,6 +84,7 @@ class QuickHdPage(BaseTaskPage):
         self.mode_combo = QComboBox()
         self.mode_combo.addItem("快速高清（Lanczos，速度快）", "fast")
         self.mode_combo.addItem("AI 超分（Real-ESRGAN，细节更好）", "ai")
+        self.mode_combo.addItem("授权人脸增强（CodeFormer，实验）", "face")
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         self.ai_model_combo = QComboBox()
         self.ai_model_combo.addItem("Real-ESRGAN x4plus（写实向，约 64 MB）", "real-esrgan-x4plus")
@@ -105,8 +106,15 @@ class QuickHdPage(BaseTaskPage):
         self.crf_spin.setRange(12, 30)
         self.crf_spin.setValue(18)
         self.crf_spin.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        self.fidelity_spin = QDoubleSpinBox()
+        self.fidelity_spin.setRange(0.0, 1.0)
+        self.fidelity_spin.setSingleStep(0.05)
+        self.fidelity_spin.setValue(0.5)
+        self.fidelity_spin.setDecimals(2)
+        self.fidelity_spin.setToolTip("数值越高越保留原图身份与轮廓，越低通常修复力度越强但可能改变长相。")
         form.addRow("增强方式", self.mode_combo)
         form.addRow("AI 模型", self.ai_model_combo)
+        form.addRow("人脸保真度", self.fidelity_spin)
         form.addRow("目标", self.target_combo)
         form.addRow("倍率", self.scale_spin)
         form.addRow("视频 CRF", self.crf_spin)
@@ -115,6 +123,13 @@ class QuickHdPage(BaseTaskPage):
         self.sharpen_check = QCheckBox("轻度锐化（unsharp / 超分后再锐化）")
         self.sharpen_check.setChecked(True)
         side.body.addWidget(self.sharpen_check)
+        self.face_consent_check = QCheckBox("我确认拥有素材或已取得人物授权，仅用于合法人脸修复。")
+        self.face_consent_check.setToolTip(
+            "不得用于绕过隐私遮挡、处理未授权私密影像或伪造身份。CodeFormer 输出为 AI 生成的增强结果。"
+        )
+        self.face_consent_check.toggled.connect(self.refresh_actions)
+        self.face_consent_check.setVisible(False)
+        side.body.addWidget(self.face_consent_check)
         self.predict_label = QLabel("")
         self.predict_label.setObjectName("statusLabel")
         self.predict_label.setWordWrap(True)
@@ -143,22 +158,36 @@ class QuickHdPage(BaseTaskPage):
 
     def controls_for_busy(self) -> list:
         return [
-            self.open_btn, self.mode_combo, self.ai_model_combo, self.target_combo,
-            self.scale_spin, self.crf_spin, self.sharpen_check, self.hd_btn, self.open_out_btn,
-            self.compare_btn,
+            self.open_btn, self.mode_combo, self.ai_model_combo, self.fidelity_spin,
+            self.target_combo, self.scale_spin, self.crf_spin, self.sharpen_check,
+            self.face_consent_check, self.hd_btn, self.open_out_btn, self.compare_btn,
         ]
 
     def _is_ai_mode(self) -> bool:
         return self.mode_combo.currentData() == "ai"
 
+    def _is_face_mode(self) -> bool:
+        return self.mode_combo.currentData() == "face"
+
     def _on_mode_changed(self) -> None:
-        self.hd_btn.setText("AI 超分并导出" if self._is_ai_mode() else "快速高清并导出")
+        if self._is_face_mode():
+            self.hd_btn.setText("增强人脸并导出")
+        elif self._is_ai_mode():
+            self.hd_btn.setText("AI 超分并导出")
+        else:
+            self.hd_btn.setText("快速高清并导出")
         self._sync_rows()
         self._update_prediction()
-        if self._is_ai_mode():
+        if self._is_face_mode():
+            if self.kind == "video":
+                self._set_status("CodeFormer 首版仅支持图片；视频逐帧增强暂未开放。")
+            else:
+                self._set_status("授权人脸增强：首次使用需下载 CodeFormer 与 YuNet，并确认非商用许可和素材授权。")
+        elif self._is_ai_mode():
             self._set_status("AI 超分：模型未下载时会先弹出选择与下载窗口；4GB 显存自动使用更小分块。")
         else:
             self._set_status("快速高清：选择目标大小后点击「快速高清并导出」。")
+        self.refresh_actions()
 
     def _open_output(self) -> None:
         if self._last_output:
@@ -195,7 +224,12 @@ class QuickHdPage(BaseTaskPage):
         except Exception as exc:  # noqa: BLE001
             self._set_status(f"打开前后对比失败：{exc}")
             return
-        title = "AI 超分 · 前后对比" if "ai_hd" in out.stem else "快速高清 · 前后对比"
+        if "face_restore" in out.stem:
+            title = "CodeFormer 人脸增强 · 前后对比（AI 生成结果）"
+        elif "ai_hd" in out.stem:
+            title = "AI 超分 · 前后对比"
+        else:
+            title = "快速高清 · 前后对比"
         self._compare_dialog = show_compare_dialog(self, before, after, title=title)
 
     def _pick_file(self) -> None:
@@ -241,43 +275,52 @@ class QuickHdPage(BaseTaskPage):
         self.crf_spin.setVisible(kind == "video")
         self._sync_rows()
         self._update_prediction()
-        self._set_status("选择目标大小后点击「快速高清并导出」。")
+        if self._is_face_mode():
+            self._set_status(
+                "CodeFormer 首版仅支持图片。" if kind == "video"
+                else "确认素材授权后点击「增强人脸并导出」。"
+            )
+        else:
+            self._set_status("选择目标大小后点击「快速高清并导出」。")
         self.refresh_actions()
 
     def _sync_rows(self) -> None:
-        """按当前目标类型显示/隐藏设置行（同时隐藏标签，避免留空行）。"""
-        is_scale = self.target_combo.currentData() == "scale"
-        self.scale_spin.setVisible(is_scale)
-        try:
-            self.form.setRowVisible(self.scale_spin, is_scale)
-        except Exception:
-            self.scale_spin.setVisible(is_scale)
-        is_video = self.kind == "video"
-        self.crf_spin.setVisible(is_video)
-        try:
-            self.form.setRowVisible(self.crf_spin, is_video)
-        except Exception:
-            self.crf_spin.setVisible(is_video)
+        """按当前模式显示/隐藏设置行（同时隐藏标签，避免留空行）。"""
+        is_face = self._is_face_mode() if hasattr(self, "mode_combo") else False
         is_ai = self._is_ai_mode() if hasattr(self, "mode_combo") else False
-        if hasattr(self, "ai_model_combo"):
-            self.ai_model_combo.setVisible(is_ai)
+        is_scale = self.target_combo.currentData() == "scale" and not is_face
+        is_video = self.kind == "video" and not is_face
+
+        rows = [
+            (self.ai_model_combo, is_ai),
+            (self.fidelity_spin, is_face),
+            (self.target_combo, not is_face),
+            (self.scale_spin, is_scale),
+            (self.crf_spin, is_video),
+        ]
+        for widget, visible in rows:
+            widget.setVisible(visible)
             try:
-                self.form.setRowVisible(self.ai_model_combo, is_ai)
-            except Exception:
-                self.ai_model_combo.setVisible(is_ai)
+                self.form.setRowVisible(widget, visible)
+            except Exception:  # noqa: BLE001
+                widget.setVisible(visible)
 
-    def _on_option_changed(self) -> None:
-        self.scale_spin.setEnabled(self.target_combo.currentData() == "scale" and not self._busy)
-        self._sync_rows()
-        self._update_prediction()
-
-    def _current_target(self) -> tuple[str, int | float]:
-        data = self.target_combo.currentData()
-        if data == "scale":
-            return "scale", float(self.scale_spin.value())
-        return "short_side", int(str(data)[1:])
+        sharpen_check = getattr(self, "sharpen_check", None)
+        if sharpen_check is not None:
+            sharpen_check.setVisible(not is_face)
+        consent_check = getattr(self, "face_consent_check", None)
+        if consent_check is not None:
+            consent_check.setVisible(is_face)
 
     def _update_prediction(self) -> None:
+        if self._is_face_mode():
+            if self.src_size:
+                self.predict_label.setText(
+                    f"输出尺寸保持 {self.src_size[0]} × {self.src_size[1]}；仅融合增强检测到的人脸区域。"
+                )
+            else:
+                self.predict_label.setText("")
+            return
         if not self.src_size:
             self.predict_label.setText("")
             return
@@ -292,12 +335,35 @@ class QuickHdPage(BaseTaskPage):
         except Exception as exc:  # noqa: BLE001
             self.predict_label.setText(f"提示：{exc}")
 
-    def refresh_actions(self) -> None:
-        self.hd_btn.setEnabled(bool(self.input_path) and not self._busy)
-        self.open_btn.setEnabled(not self._busy)
+    def _on_option_changed(self) -> None:
         self.scale_spin.setEnabled(self.target_combo.currentData() == "scale" and not self._busy)
+        self._sync_rows()
+        self._update_prediction()
+
+    def _current_target(self) -> tuple[str, int | float]:
+        data = self.target_combo.currentData()
+        if data == "scale":
+            return "scale", float(self.scale_spin.value())
+        return "short_side", int(str(data)[1:])
+
+    def refresh_actions(self) -> None:
+        face_mode = self._is_face_mode() if hasattr(self, "mode_combo") else False
+        face_ready = (
+            not face_mode
+            or (self.kind == "image" and self.face_consent_check.isChecked())
+        )
+        self.hd_btn.setEnabled(
+            bool(self.input_path) and not self._busy and face_ready
+            and not (face_mode and self.kind == "video")
+        )
+        self.open_btn.setEnabled(not self._busy)
+        self.scale_spin.setEnabled(
+            self.target_combo.currentData() == "scale" and not self._busy and not face_mode
+        )
         if hasattr(self, "crf_spin"):
-            self.crf_spin.setEnabled(not self._busy)
+            self.crf_spin.setEnabled(not self._busy and not face_mode)
+        if hasattr(self, "fidelity_spin"):
+            self.fidelity_spin.setEnabled(not self._busy)
         if hasattr(self, "open_out_btn"):
             self.open_out_btn.setEnabled(bool(self._last_output) and not self._busy)
         if hasattr(self, "compare_btn"):
@@ -305,8 +371,90 @@ class QuickHdPage(BaseTaskPage):
                 bool(self._last_output) and Path(str(self._last_output)).exists() and not self._busy
             )
 
+    def _run_face(self) -> None:
+        if self._busy or not self.input_path or self.kind != "image":
+            return
+        if not self.face_consent_check.isChecked():
+            QMessageBox.warning(
+                self,
+                "需要素材授权确认",
+                "请先确认你拥有该图片或已取得人物授权，并且仅用于合法的人脸画质修复。",
+            )
+            return
+
+        from app.ui.model_dialog import ensure_model_ready
+
+        model_key = ensure_model_ready(
+            self, "face_restore", keys=["codeformer-v010"]
+        )
+        if not model_key:
+            self._set_status("已取消：CodeFormer 模型尚未下载。下载并确认非商用许可后可再次点击。")
+            return
+        landmark_key = ensure_model_ready(self, "face", keys=["yunet-face"])
+        if not landmark_key:
+            self._set_status("已取消：YuNet 人脸关键点模型尚未下载。")
+            return
+
+        ext = Path(self.input_path).suffix.lower()
+        if ext not in (".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff", ".bmp"):
+            ext = ".png"
+        initial = default_output_path(self.input_path, "_face_restore", ext)
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出人脸增强结果", str(initial), f"图片文件 (*{ext})"
+        )
+        if not path:
+            return
+        out = Path(path)
+        if out.suffix.lower() != ext:
+            out = out.with_suffix(ext)
+        try:
+            if out.resolve() == Path(self.input_path).resolve():
+                QMessageBox.warning(self, "不能覆盖原文件", "请另存为新文件，原文件不会被修改。")
+                return
+        except OSError:
+            pass
+
+        src = self.input_path
+        dst = str(out)
+        fidelity = float(self.fidelity_spin.value())
+
+        def job(progress, cancel):
+            if cancel.is_set():
+                raise CancelledError("已取消")
+            from app.engines.face_restore import restore_image_file
+            from app.engines.model_manager import model_path
+
+            def face_progress(index: int, total: int, message: str) -> None:
+                pct = int(index * 100 / max(1, total))
+                progress(pct, 100, message)
+
+            result = restore_image_file(
+                src,
+                dst,
+                model_path(model_key),
+                fidelity=fidelity,
+                progress_cb=face_progress,
+                cancel_event=cancel,
+            )
+            return result["output"]
+
+        def done(saved):
+            self.progress_bar.setRange(0, 100)
+            self.progress_bar.setValue(100)
+            self._last_output = str(saved)
+            self.open_out_btn.setEnabled(True)
+            self.compare_btn.setEnabled(True)
+            self.info_label.setText(f"已导出：{Path(saved).name}\nAI 增强结果，非原始影像还原。")
+            self._set_status(f"人脸增强完成：{saved}")
+
+        self.start_job(job, done)
+        self._set_status("正在进行 CodeFormer 人脸增强…")
+
     def _on_run(self) -> None:
         if self._busy or not self.input_path or not self.kind:
+            return
+        if self._is_face_mode():
+            self._run_face()
             return
         mode, value = self._current_target()
         try:

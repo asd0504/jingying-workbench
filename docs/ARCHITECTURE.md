@@ -773,3 +773,26 @@ tests/test_v060.py             v0.6.0 新增 5 例测试
 - 版本号统一 0.11.0（`app/__init__.py`、`pyproject.toml`、`app/mcp_server.py`、README）；`requirements-core.txt` 与 `pyproject.toml` 增加 `rapidocr-onnxruntime>=1.4.4`、`onnxruntime>=1.20`。
 - `build_windows.ps1` 增加 OCR/隐私/跟踪隐藏导入与 `--collect-all rapidocr_onnxruntime`；`prune_dist.py` 构建后删除 `rapidocr_onnxruntime/models`，确保 OCR 模型仍不随安装包分发。
 - 测试：`tests/test_v011.py` 26 例；旧测试页面数 14→15、工作流数 7→8；全量 **161 passed, 8 skipped**（70.52s）。
+
+## 19. v0.11.1 CodeFormer 授权人脸增强
+
+### 19.1 合规边界与选型
+- 用户确认选择 CodeFormer 路线。官方代码/权重适用 NTU S-Lab License 1.0，仅明确允许非商用使用与再分发，商用需联系作者；模型不随安装包分发、不默认下载，下载前复用统一模型弹窗的许可证确认、来源白名单、大小/SHA256 与 pickle 静态审查。
+- 功能定位为本人或已授权素材的低清/老照片人脸增强，不命名为“去马赛克”，不提供绕过隐私遮挡或还原被销毁像素的承诺；UI 要求逐次勾选素材授权，输出提示为 AI 生成结果。
+- GFPGAN 未接入：顶层 Apache-2.0 不能覆盖其 LICENSE 中 NVIDIA StyleGAN2/DFDNet 等第三方非商用条款。
+
+### 19.2 推理链路
+- `app/engines/vendor/codeformer_arch.py`：从官方 `basicsr/archs/vqgan_arch.py` 与 `codeformer_arch.py` 裁剪出的无 BasicSR 推理结构，保留 `VQAutoEncoder → CodeFormer` 参数名；许可证原文为 `CODEFORMER_LICENSE.txt`。
+- `app/engines/face_restore.py`：
+  - `detect_face_landmarks` 使用 YuNet 输出框、五点关键点与置信度，支持 `JINGYING_YUNET_PATH`；
+  - `estimate_face_transform` / `align_face` 用相似变换对齐到 FFHQ 512 模板；
+  - `CodeFormerRestorer` 延迟导入 torch，`weights_only=True` 读取 `params_ema`，CUDA/CPU 自适应，以 `w=fidelity, adain=True` 推理；
+  - `paste_aligned_face` 用羽化椭圆掩码逆变换贴回，保留原图非人脸区域与 alpha；
+  - `restore_image_file` 另存新文件并返回人脸数、保真度和 AI 提示。
+- 首版只支持图片正脸；未接视频逐帧、批量工作流、官方人脸解析背景融合和 Real-ESRGAN 背景增强，避免长视频时序闪烁与额外权重。
+
+### 19.3 UI、模型与构建
+- `QuickHdPage` 新增第三个模式 `face`：保真度 `0–1`、授权确认、图片限制、导出后缀 `_face_restore`、完成后可前后对比；CodeFormer 与 YuNet 分别通过 `ensure_model_ready("face_restore")` 和 `ensure_model_ready("face")` 按需下载。
+- 模型注册表新增 `codeformer-v010`：`codeformer.pth`，376,637,898 B，来源 GitHub Release v0.1.0，分类 `face_restore`；`ALL_MODEL_KEYS=12`，`FEATURE_MODELS` 增加 `face_restore`。SHA256 采用社区模型清单 `1009e537…84b7`，需在官方源完整下载后复核。
+- `settings_page.py` 增加模型说明；`build_windows.ps1` 增加 `app.engines.face_restore` 与 `app.engines.vendor.codeformer_arch` 隐藏导入。
+- 测试：`tests/test_face_restore.py` 覆盖注册/审查、对齐、贴回、多人脸进度、无人脸/取消、文件往返和 UI 授权门禁。真实 359 MB 权重因官方下载速度过慢未完成端到端推理验证。

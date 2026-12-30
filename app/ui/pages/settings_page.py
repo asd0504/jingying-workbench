@@ -112,9 +112,15 @@ MODEL_BLOCKS = [
     ),
     (
         "yunet-face",
-        "YuNet 人脸检测（隐私打码）",
-        "单文件约 227 KB，Apache-2.0（OpenCV Zoo）；用于隐私打码自动检测人脸，CPU 运行，按需下载。",
-        "隐私打码",
+        "YuNet 人脸检测与关键点（隐私打码 / 人脸增强）",
+        "单文件约 227 KB，Apache-2.0（OpenCV Zoo）；用于隐私打码人脸检测和 CodeFormer 对齐，CPU 运行，按需下载。",
+        "隐私打码 / 人脸增强",
+    ),
+    (
+        "codeformer-v010",
+        "CodeFormer v0.1.0（授权人脸增强 · 实验）",
+        "单文件约 359 MiB，NTU S-Lab License 1.0，仅允许非商用研究/个人使用；用于已授权老照片或低清人脸增强，不是马赛克还原。",
+        "人脸增强（非商用）",
     ),
 ]
 
