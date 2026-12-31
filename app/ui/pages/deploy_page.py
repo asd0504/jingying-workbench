@@ -93,7 +93,13 @@ class DeployPage(BaseTaskPage):
         self.recommend_label.setWordWrap(True)
         self.recommend_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         rec.body.addWidget(self.recommend_label)
-        hint = QLabel("内置管线模型可在各功能页按需下载；catalog 模型需通过 Ollama / stable-diffusion.cpp / ComfyUI 等外部后端手动部署，本应用不自动下载。")
+        self.license_label = QLabel("")
+        self.license_label.setObjectName("infoLabel")
+        self.license_label.setWordWrap(True)
+        self.license_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.license_label.setStyleSheet("color: #e8a33d;")
+        rec.body.addWidget(self.license_label)
+        hint = QLabel("内置管线模型可在各功能页按需下载；catalog 模型需通过 Ollama / stable-diffusion.cpp / ComfyUI 等外部后端手动部署，本应用不自动下载。标有「非商用 / 有条件 / 待核」的模型仅作目录说明，不提供下载，使用前请核对官方许可。")
         hint.setObjectName("hintLabel")
         hint.setWordWrap(True)
         rec.body.addWidget(hint)
@@ -187,6 +193,7 @@ class DeployPage(BaseTaskPage):
             ("去水印/修复", "restore"), ("本地对话", "chat"),
         ]
         rlines = []
+        restricted: list[str] = []
         for title, key in labels:
             items = rec.get(key) or []
             if not items:
@@ -195,9 +202,26 @@ class DeployPage(BaseTaskPage):
             texts = []
             for m in items[:4]:
                 status = {"integrated": "已接入", "external": "外部后端", "catalog": "目录"}.get(m["status"], m["status"])
-                texts.append(f"{m['name']}（{m['size']}，{status}）")
+                if model_catalog.is_restricted_license(m):
+                    tier = m.get("license_tier", "")
+                    short = {"conditional": "有条件许可", "non_commercial": "非商用", "unknown": "许可待核"}.get(tier, "许可待核")
+                    texts.append(f"{m['name']}（{m['size']}，{status}，⚠{short}）")
+                else:
+                    texts.append(f"{m['name']}（{m['size']}，{status}）")
             rlines.append(f"{title}：{'、'.join(texts)}")
         self.recommend_label.setText("\n".join(rlines))
+
+        # 受限许可提示：当前档位推荐里出现 conditional / non_commercial / unknown 时列出
+        seen: set[str] = set()
+        for key in ("image", "video", "upscale", "restore", "chat"):
+            for m in rec.get(key) or []:
+                if model_catalog.is_restricted_license(m) and m["id"] not in seen:
+                    seen.add(m["id"])
+                    restricted.append(f"{m['name']}：{m['license']}（{model_catalog.license_tier_label(m)}）")
+        if restricted:
+            self.license_label.setText("⚠ 许可提示（不提供自动下载，使用前请核对官方条款）：\n" + "\n".join(restricted))
+        else:
+            self.license_label.setText("")
 
         if probe:
             self._status = {s["id"]: s for s in deploy.backend_status_all(timeout=0.25)}
