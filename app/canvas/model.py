@@ -108,6 +108,54 @@ NODE_TYPES: dict[str, NodeType] = {
             "seed": {"type": "int", "default": -1, "min": -1, "max": 2**31 - 1},
         },
     ),
+    "face_restore": NodeType(
+        type="face_restore",
+        label="人脸增强",
+        category="增强",
+        inputs=(("image", PORT_IMAGE),),
+        outputs=(("image", PORT_IMAGE),),
+        params={
+            "fidelity": {"type": "float", "default": 0.5, "min": 0.0, "max": 1.0},
+            "model_key": {"type": "str", "default": "codeformer-v010"},
+        },
+    ),
+    "text2img": NodeType(
+        type="text2img",
+        label="文生图",
+        category="生成",
+        inputs=(),
+        outputs=(("image", PORT_IMAGE),),
+        params={
+            "prompt": {"type": "text", "default": ""},
+            "negative_prompt": {"type": "text", "default": ""},
+            "ratio": {
+                "type": "choice",
+                "default": "1:1（512×512）",
+                "choices": ["1:1（512×512）", "3:4（512×768）", "4:3（768×512）", "16:9（768×432）", "9:16（432×768）"],
+            },
+            "steps": {"type": "int", "default": 20, "min": 1, "max": 60},
+            "guidance": {"type": "float", "default": 7.0, "min": 1.0, "max": 20.0},
+            "seed": {"type": "int", "default": -1, "min": -1, "max": 2**31 - 1},
+        },
+    ),
+    "video_gen": NodeType(
+        type="video_gen",
+        label="文生视频",
+        category="生成",
+        inputs=(),
+        outputs=(),
+        params={
+            "prompt": {"type": "text", "default": ""},
+            "negative_prompt": {"type": "text", "default": ""},
+            "ratio": {"type": "choice", "default": "16:9", "choices": ["16:9", "9:16", "1:1", "4:3", "3:4"]},
+            "resolution": {"type": "choice", "default": "480p", "choices": ["480p", "720p"]},
+            "duration": {"type": "int", "default": 5, "min": 1, "max": 10},
+            "fps": {"type": "int", "default": 16, "min": 8, "max": 30},
+            "steps": {"type": "int", "default": 25, "min": 1, "max": 80},
+            "guidance": {"type": "float", "default": 5.0, "min": 1.0, "max": 20.0},
+            "seed": {"type": "int", "default": -1, "min": -1, "max": 2**31 - 1},
+        },
+    ),
     "export": NodeType(
         type="export",
         label="导出",
@@ -445,7 +493,6 @@ def validate_graph(graph: Graph) -> None:
 
     seen_edges: set[str] = set()
     dst_ports: set[tuple[str, str]] = set()
-    src_ports: set[tuple[str, str]] = set()
     adj: dict[str, list[str]] = {n.id: [] for n in graph.nodes}
     for e in graph.edges:
         if e.id in seen_edges:
@@ -468,9 +515,6 @@ def validate_graph(graph: Graph) -> None:
         if (e.dst, e.dst_port) in dst_ports:
             raise GraphError(f"目标端口已被占用：{e.dst}.{e.dst_port}")
         dst_ports.add((e.dst, e.dst_port))
-        if (e.src, e.src_port) in src_ports:
-            raise GraphError(f"源端口已引出连线：{e.src}.{e.src_port}")
-        src_ports.add((e.src, e.src_port))
         adj[e.src].append(e.dst)
 
     # 环检测（三色 DFS）
@@ -490,54 +534,62 @@ def validate_graph(graph: Graph) -> None:
             dfs(nid)
 
 
-def primary_chain(graph: Graph) -> list[str]:
-    """按主端口（image）返回从根到终点的单链节点顺序；不满足单链约束时抛 GraphError。"""
+def execution_plan(graph: Graph) -> list[str]:
+    """返回从唯一起始节点出发的拓扑执行顺序（支持同一输出端口扇出到多条分支）。
+
+    约束：
+    - 可执行节点中恰好一个起始节点（无任何入边），其余可执行节点都必须接入；
+    - 带 image 主输出的节点，其主输出必须至少连接一条下游边；
+    - mask 辅助输入必须来自拓扑顺序更早的节点（即上游分支）。
+    """
     validate_graph(graph)
     runnable = [n for n in graph.nodes if NODE_TYPES[n.type].runnable]
     if not runnable:
         raise GraphError("画布中还没有可执行的节点")
     runnable_ids = {n.id for n in runnable}
-    # 只考虑可执行节点之间的连线（备注节点不参与执行，但也不允许被连线）
     edges = [e for e in graph.edges if e.src in runnable_ids and e.dst in runnable_ids]
-    roots = [nid for nid in runnable_ids if not any(e.dst == nid for e in edges)]
+
+    indeg: dict[str, int] = {nid: 0 for nid in runnable_ids}
+    adj: dict[str, list[str]] = {nid: [] for nid in runnable_ids}
+    for e in edges:
+        adj[e.src].append(e.dst)
+        indeg[e.dst] += 1
+    roots = [n.id for n in runnable if indeg[n.id] == 0]
     if len(roots) != 1:
-        raise GraphError(f"单链要求恰好一个起始节点，当前有 {len(roots)} 个")
+        raise GraphError(f"要求恰好一个起始节点，当前有 {len(roots)} 个")
 
     order: list[str] = []
-    cur: str | None = roots[0]
-    seen: set[str] = set()
-    while cur is not None:
-        if cur in seen:
-            raise GraphError("主链路出现重复节点")
-        seen.add(cur)
-        order.append(cur)
-        node = graph.node(cur)
-        spec = NODE_TYPES[node.type]
-        main_out = [e for e in edges if e.src == cur and e.src_port == PRIMARY_PORT]
-        if len(main_out) > 1:
-            raise GraphError(f"节点 {cur} 的主输出端口引出多条连线，当前仅支持单链")
-        if main_out:
-            nxt = main_out[0].dst
-            dst_spec = NODE_TYPES[graph.node(nxt).type]
-            if PRIMARY_PORT not in dict(dst_spec.inputs):
-                raise GraphError(f"节点 {cur} 的主输出必须连接到 image 输入端口（目标：{nxt}.{main_out[0].dst_port}）")
-            cur = nxt
-        else:
-            # 没有主输出：必须是没有任何输出端口的终点（如 export）
-            if spec.outputs:
-                raise GraphError(f"节点 {cur}（{spec.label}）的主输出未连接")
-            cur = None
+    visited: set[str] = set()
 
-    missing = runnable_ids - seen
+    def dfs(u: str) -> None:
+        visited.add(u)
+        for v in adj[u]:
+            if v not in visited:
+                dfs(v)
+        order.append(u)
+
+    dfs(roots[0])
+    order.reverse()
+
+    missing = runnable_ids - set(order)
     if missing:
-        raise GraphError(f"存在未接入主链的节点：{'、'.join(sorted(missing))}")
+        raise GraphError(f"存在未接入起始链的节点：{'、'.join(sorted(missing))}")
 
-    # mask 辅助输入必须来自链上游
+    # 带 image 主输出的节点必须继续连接到下游
+    for nid in order:
+        spec = NODE_TYPES[graph.node(nid).type]
+        if PRIMARY_PORT in dict(spec.outputs):
+            if not any(e.src == nid and e.src_port == PRIMARY_PORT for e in edges):
+                raise GraphError(f"节点 {nid}（{spec.label}）的主输出未连接")
+
     position = {nid: i for i, nid in enumerate(order)}
     for e in edges:
         if e.dst_port == "mask":
-            if e.src not in position or e.dst not in position:
-                raise GraphError(f"mask 连线 {e.id} 不在主链上")
             if position[e.src] >= position[e.dst]:
                 raise GraphError(f"mask 连线 {e.id} 必须来自链上游节点")
     return order
+
+
+def primary_chain(graph: Graph) -> list[str]:
+    """v0.12 兼容名：等价于 execution_plan（单链同样是一条拓扑执行顺序）。"""
+    return execution_plan(graph)

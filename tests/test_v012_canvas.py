@@ -38,7 +38,22 @@ def _build_chain() -> tuple[Graph, dict[str, Node]]:
 
 # ---------------- 节点类型注册表 ----------------
 def test_node_type_registry_defaults() -> None:
-    assert set(NODE_TYPES) == {"image_input", "text_note", "mask_edit", "inpaint_lama", "upscale", "outfit", "export"}
+    assert set(NODE_TYPES) == {
+        "image_input",
+        "text_note",
+        "mask_edit",
+        "inpaint_lama",
+        "upscale",
+        "outfit",
+        "face_restore",
+        "text2img",
+        "video_gen",
+        "export",
+    }
+    assert NODE_TYPES["face_restore"].default_params()["fidelity"] == 0.5
+    assert NODE_TYPES["text2img"].default_params()["ratio"] == "1:1（512×512）"
+    assert NODE_TYPES["video_gen"].outputs == ()
+    assert NODE_TYPES["video_gen"].default_params()["resolution"] == "480p"
     assert NODE_TYPES["export"].outputs == ()
     assert NODE_TYPES["text_note"].runnable is False
     assert NODE_TYPES["inpaint_lama"].default_params()["dilate"] == 4

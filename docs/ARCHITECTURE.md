@@ -815,3 +815,22 @@ tests/test_v060.py             v0.6.0 新增 5 例测试
   - `minimap.py`（节点包围盒 + 视口矩形，点击/拖动跳转）；`mask_dialog.py`（复用 `ImageCanvas` 编辑蒙版，确定后写回工程 `assets/` 并置下游 `stale`）。
 - 页面：工具栏（新建/打开/保存、添加节点菜单、运行整条链路、适应视图、属性面板开关、缓存上限 MB 与清理缓存）、属性面板（标题改名、状态/缓存键/错误、缩略图、按参数类型生成表单、资源选择导入、导出位置）、2 秒防抖自动保存、打开较新 autosave 时询问恢复；运行通过 `BaseTaskPage.start_job` + `Worker` 线程，取消/失败不弹阻塞弹窗。
 - 打包：`scripts/build_windows.ps1` 增加 `app.canvas.*`、`app.ui.graph.*`、`app.ui.pages.canvas_page` 隐藏导入。
+
+---
+
+## 25. 创意画布 M9：分支、批量与生成节点（v0.13.0，2026-12-31）
+
+- 图模型（`app/canvas/model.py`）：
+  - `validate_graph` 取消「源端口只能引出一条连线」，同一输出端口可扇出到多个下游输入端口（重复连线、目标端口占用、自环、类型不符、成环仍拒绝）。
+  - 新增 `execution_plan(graph)`：从唯一无入边可执行节点出发做 DFS 后序反转得到拓扑顺序；校验唯一可执行起始节点、带 image 主输出的节点必须至少连接一条出边、mask 边来自拓扑上游；`primary_chain` 保留为兼容别名。
+  - 新增节点：`face_restore`（输入 image → 输出 image，参数 fidelity/model_key）、`text2img`（无输入 → image，prompt/negative_prompt/ratio/steps/guidance/seed）、`video_gen`（无输入、无输出终点，prompt/negative_prompt/ratio/resolution/duration/fps/steps/guidance/seed）。
+- 执行器（`app/canvas/runner.py`）：
+  - `run_chain` 按 `execution_plan` 拓扑顺序执行全部分支，每个节点只算一次；`results` 仅收集 `export` 与终点 `video_gen` 产出的文件路径（不再把中间缓存文件或中间文生图当导出结果）。
+  - 新增默认引擎：`face_restore`（`CodeFormerRestorer` + `restore_image_array`，缓存 restorer 实例）、`text2img`（`generate_local_images` 输出 `exports/text2img/`）、`video_gen`（`generate_local_video` 输出 `exports/video/`）；三者模型缺失时抛出中文文件缺失错误。
+  - 缓存修正：非缓存节点计算内容标识键——`image_input` 用资源 sha256（缺省 rel_path/id），`mask_edit` 用上游键 + 蒙版资源 sha256；下游缓存键随输入图或蒙版改变而改变。`CACHEABLE_TYPES` 增补 `face_restore`、`text2img`。
+  - `run_batch(graph, project_dir, input_node_id, asset_ids, ...)`：逐个替换输入节点资源、清空/重跑拓扑链，RunContext 携带 `export_subdir`，导出到 `exports/batch/NN_资源名/`；单样本异常只记录在该项 `items` 并继续后续；`finally` 恢复原资源；返回 `{ok, batch, items, total, success, failed, error}`。
+- 界面：
+  - `app/ui/graph/compare_dialog.py`：`CompareDialog(items)` 网格（最多 3 列）展示分支终点图像，`pixmap_for_source` 支持 ndarray/路径/QPixmap，等比缩放。
+  - `CanvasPage` 工具栏新增「批量运行…」（多选图片→`cio.import_asset` 导入→`run_batch` Worker）与「分支对比」（`collect_compare_items` 收集叶子节点上次运行输出→`CompareDialog.show()`）；属性面板对 `text` 类型参数使用多行输入框；批量结果状态栏显示成功数/总数与最近导出。
+- 测试：新增 `tests/test_v013_canvas.py`（12 例，覆盖扇出、缓存键变化、批量、桩生成引擎、页面扇出对比与批量运行）。
+- 打包脚本 `scripts/build_windows.ps1` 增补隐藏导入 `app.ui.graph.compare_dialog`、`app.engines.text2img`、`app.engines.video_gen`。

@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
 from pathlib import Path
@@ -18,7 +19,7 @@ import numpy as np
 
 from app.canvas import io as cio
 from app.canvas.cache import CACHEABLE_TYPES, CacheStore, compute_cache_key
-from app.canvas.model import NODE_TYPES, Graph, GraphError, Node, primary_chain
+from app.canvas.model import NODE_TYPES, Graph, GraphError, Node, execution_plan
 from app.engines.common import CancelledError
 
 ProgressThree = Callable[[int, int, str], None]
@@ -37,12 +38,14 @@ class RunContext:
         cache_dir: Path,
         cancel_event: threading.Event | None,
         progress_cb: Callable[[int, str], None] | None = None,
+        export_subdir: str = "",
     ) -> None:
         self.graph = graph
         self.project_dir = project_dir
         self.cache_dir = cache_dir
         self.cancel_event = cancel_event
         self._progress_cb = progress_cb
+        self.export_subdir = str(export_subdir or "").strip("/\\")
 
     def progress(self, done: int, msg: str = "") -> None:
         if self._progress_cb is not None:
@@ -250,6 +253,111 @@ def _engine_outfit(node: Node, inputs: dict[str, Any], ctx: RunContext) -> dict[
     return {"image": res["rgb"]}
 
 
+def _engine_face_restore(node: Node, inputs: dict[str, Any], ctx: RunContext) -> dict[str, Any]:
+    img = inputs.get("image")
+    if img is None:
+        raise ValueError("人脸增强节点缺少图片输入")
+    ctx.check_cancel()
+    from app.engines.model_manager import model_path
+
+    model_key = str(node.params.get("model_key") or "codeformer-v010")
+    weights = Path(model_path(model_key))
+    if not weights.is_file():
+        raise FileNotFoundError(f"CodeFormer 权重不存在：{weights}，请先在「模型部署」中下载")
+    from app.engines.face_restore import CodeFormerRestorer, restore_image_array
+
+    ctx.progress(5, "加载 CodeFormer 模型…")
+    restorer = _CODEFORMER_CACHE.get(str(weights))
+    if restorer is None:
+        restorer = CodeFormerRestorer(weights)
+        _CODEFORMER_CACHE[str(weights)] = restorer
+    fidelity = float(node.params.get("fidelity", 0.5))
+    fidelity = max(0.0, min(1.0, fidelity))
+    ctx.check_cancel()
+
+    def on_progress(done: int, total: int, msg: str = "") -> None:
+        pct = int(100 * done / max(1, total))
+        ctx.progress(pct, msg or "人脸增强中…")
+
+    out, _faces = restore_image_array(
+        img,
+        restorer,
+        fidelity=fidelity,
+        progress_cb=on_progress,
+        cancel_event=ctx.cancel_event,
+    )
+    ctx.check_cancel()
+    return {"image": out}
+
+
+_CODEFORMER_CACHE: dict[str, Any] = {}
+
+
+def _engine_text2img(node: Node, inputs: dict[str, Any], ctx: RunContext) -> dict[str, Any]:
+    prompt = str(node.params.get("prompt") or "").strip()
+    if not prompt:
+        raise ValueError("请输入画面描述（提示词）")
+    ctx.check_cancel()
+    from app.engines.text2img import generate_local_images
+
+    seed_raw = int(node.params.get("seed", -1))
+    seed = None if seed_raw < 0 else seed_raw
+    out_dir = ctx.project_dir / "exports" / "text2img"
+    ctx.progress(2, "准备文生图…")
+    res = generate_local_images(
+        prompt,
+        negative_prompt=str(node.params.get("negative_prompt") or ""),
+        ratio=str(node.params.get("ratio") or "1:1（512×512）"),
+        count=1,
+        steps=int(node.params.get("steps", 20) or 20),
+        guidance=float(node.params.get("guidance", 7.0)),
+        seed=seed,
+        output_dir=out_dir,
+        progress_cb=lambda done, msg="": ctx.progress(int(done), msg or "文生图中…"),
+        cancel_event=ctx.cancel_event,
+    )
+    ctx.check_cancel()
+    paths = res.get("paths") if isinstance(res, dict) else None
+    if not paths:
+        raise RunnerError("文生图未返回图片路径")
+    out_path = Path(paths[0])
+    if not out_path.is_file():
+        raise RunnerError(f"文生图输出文件不存在：{out_path}")
+    return {"image": load_rgb(out_path), "path": str(out_path)}
+
+
+def _engine_video_gen(node: Node, inputs: dict[str, Any], ctx: RunContext) -> dict[str, Any]:
+    prompt = str(node.params.get("prompt") or "").strip()
+    if not prompt:
+        raise ValueError("请输入视频画面描述（提示词）")
+    ctx.check_cancel()
+    from app.engines.video_gen import generate_local_video
+
+    seed_raw = int(node.params.get("seed", -1))
+    seed = None if seed_raw < 0 else seed_raw
+    out_dir = ctx.project_dir / "exports" / "video"
+    ctx.progress(2, "准备文生视频…")
+    res = generate_local_video(
+        prompt,
+        negative_prompt=str(node.params.get("negative_prompt") or ""),
+        ratio=str(node.params.get("ratio") or "16:9"),
+        resolution=str(node.params.get("resolution") or "480p"),
+        duration=int(node.params.get("duration", 5) or 5),
+        fps=int(node.params.get("fps", 16) or 16),
+        steps=int(node.params.get("steps", 25) or 25),
+        guidance=float(node.params.get("guidance", 5.0)),
+        seed=seed,
+        output_dir=out_dir,
+        progress_cb=lambda done, msg="": ctx.progress(int(done), msg or "文生视频中…"),
+        cancel_event=ctx.cancel_event,
+    )
+    ctx.check_cancel()
+    path = res.get("path") if isinstance(res, dict) else None
+    if not path:
+        raise RunnerError("文生视频未返回视频路径")
+    return {"path": str(path)}
+
+
 def _engine_export(node: Node, inputs: dict[str, Any], ctx: RunContext) -> dict[str, Any]:
     from PIL import Image
 
@@ -262,7 +370,10 @@ def _engine_export(node: Node, inputs: dict[str, Any], ctx: RunContext) -> dict[
     raw_name = str(node.params.get("filename") or "output.png").strip() or "output.png"
     name = Path(raw_name.replace("\\", "/")).name or "output.png"
     stem = Path(name).stem or "output"
-    dst = ctx.project_dir / "exports" / f"{stem}.{fmt}"
+    base_dir = ctx.project_dir / "exports"
+    if ctx.export_subdir:
+        base_dir = base_dir / Path(ctx.export_subdir)
+    dst = base_dir / f"{stem}.{fmt}"
     dst.parent.mkdir(parents=True, exist_ok=True)
     arr = np.ascontiguousarray(img)
     if arr.dtype != np.uint8:
@@ -282,8 +393,37 @@ DEFAULT_ENGINES: dict[str, EngineFn] = {
     "inpaint_lama": _engine_inpaint_lama,
     "upscale": _engine_upscale,
     "outfit": _engine_outfit,
+    "face_restore": _engine_face_restore,
+    "text2img": _engine_text2img,
+    "video_gen": _engine_video_gen,
     "export": _engine_export,
 }
+
+
+def _identity_key(graph: Graph, node: Node, upstream_keys: dict[str, str]) -> str:
+    """给非缓存节点计算内容标识键，使下游缓存键能感知输入图 / 蒙版变化。"""
+    if node.type == "image_input":
+        aid = str(node.params.get("asset_id") or "")
+        if not aid:
+            return ""
+        try:
+            asset = graph.asset(aid)
+        except GraphError:
+            return hashlib.sha256(f"image_input:{aid}".encode("utf-8")).hexdigest()
+        ident = asset.sha256 or asset.rel_path or asset.id
+        return hashlib.sha256(f"image_input:{ident}".encode("utf-8")).hexdigest()
+    if node.type == "mask_edit":
+        mask_id = str(node.params.get("mask_asset_id") or "")
+        mask_ident = ""
+        if mask_id:
+            try:
+                mask_asset = graph.asset(mask_id)
+                mask_ident = mask_asset.sha256 or mask_asset.rel_path or mask_id
+            except GraphError:
+                mask_ident = mask_id
+        payload = f"mask_edit:{upstream_keys.get('image', '')}:{mask_ident}"
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return ""
 
 
 def _normalize_result(result: Any) -> dict[str, Any]:
@@ -305,8 +445,9 @@ def run_chain(
     engines: dict[str, EngineFn] | None = None,
     cache_store: CacheStore | None = None,
     limit_mb: int = 2048,
+    export_subdir: str = "",
 ) -> dict[str, Any]:
-    """按单链顺序执行 graph；返回执行报告（失败时 ok=False 并停止后续节点；取消时抛 CancelledError）。"""
+    """按拓扑顺序执行 graph（支持同一输出多分支）；失败时 ok=False 并停止后续节点；取消时抛 CancelledError。"""
     pdir = Path(project_dir)
     pdir.mkdir(parents=True, exist_ok=True)
 
@@ -314,9 +455,9 @@ def run_chain(
         if progress is not None:
             progress(int(done), int(total), str(msg))
 
-    # 校验单链结构
+    # 校验图结构并生成拓扑执行顺序
     try:
-        order = primary_chain(graph)
+        order = execution_plan(graph)
     except GraphError as exc:
         return {"ok": False, "order": [], "outputs": {}, "results": {}, "cached": [], "failed_node": None, "error": str(exc)}
 
@@ -372,7 +513,6 @@ def run_chain(
             return {"ok": False, "order": order, "outputs": outputs, "results": {}, "cached": cached_ids, "failed_node": node_id, "error": msg}
 
         cacheable = node.type in CACHEABLE_TYPES
-        key = ""
         result: dict[str, Any] | None = None
         if cacheable:
             key = compute_cache_key(node.type, node.params, upstream_keys, weight_signature(node))
@@ -385,12 +525,14 @@ def run_chain(
                 except Exception:  # noqa: BLE001 - 缓存损坏则重新计算
                     result = None
                     key = compute_cache_key(node.type, node.params, upstream_keys, weight_signature(node))
+        else:
+            key = _identity_key(graph, node, upstream_keys)
 
         if result is None:
             def node_progress(done: int, msg: str = "", _base=base_pct, _span=span_pct, _title=node.title or spec.label) -> None:
                 emit(int(_base + _span * max(0, min(100, int(done))) / 100.0), 100, f"{_title}：{msg}" if msg else _title)
 
-            ctx = RunContext(graph, pdir, cache.cache_dir, cancel_event, node_progress)
+            ctx = RunContext(graph, pdir, cache.cache_dir, cancel_event, node_progress, export_subdir=export_subdir)
             try:
                 raw = fn(node, inputs, ctx)
             except CancelledError:
@@ -425,7 +567,10 @@ def run_chain(
         # 导出节点记录导出路径
     results: dict[str, str] = {}
     for nid in order:
-        out = outputs.get(nid, {}).get("ports", {})
+        node_out = outputs.get(nid, {})
+        if graph.node(nid).type not in ("export", "video_gen"):
+            continue
+        out = node_out.get("ports", {})
         if isinstance(out.get("path"), str):
             results[nid] = out["path"]
     failed_node = None
@@ -438,4 +583,108 @@ def run_chain(
         "cached": cached_ids,
         "failed_node": failed_node,
         "error": error,
+    }
+
+def run_batch(
+    graph: Graph,
+    project_dir: str | Path,
+    input_node_id: str,
+    asset_ids: list[str],
+    *,
+    progress: ProgressThree | None = None,
+    cancel_event: threading.Event | None = None,
+    engines: dict[str, EngineFn] | None = None,
+    cache_store: CacheStore | None = None,
+    limit_mb: int = 2048,
+) -> dict[str, Any]:
+    """对多个输入图片依次替换 image_input 的资源并重跑整张图；每个结果导出到 exports/batch/NN_名称/。
+
+    单个样本失败不阻断后续样本；取消时抛出 CancelledError；结束后恢复输入节点原资源。
+    """
+    pdir = Path(project_dir)
+    pdir.mkdir(parents=True, exist_ok=True)
+    try:
+        node = graph.node(input_node_id)
+    except GraphError as exc:
+        return {"ok": False, "batch": True, "items": [], "total": 0, "success": 0, "failed": 0, "error": str(exc)}
+    if node.type != "image_input":
+        return {"ok": False, "batch": True, "items": [], "total": 0, "success": 0, "failed": 0, "error": "批量运行需要选择图像输入节点"}
+    try:
+        execution_plan(graph)
+    except GraphError as exc:
+        return {"ok": False, "batch": True, "items": [], "total": 0, "success": 0, "failed": 0, "error": str(exc)}
+    if not asset_ids:
+        return {"ok": False, "batch": True, "items": [], "total": 0, "success": 0, "failed": 0, "error": "未选择批量输入图片"}
+
+    cache = cache_store or CacheStore(pdir / "cache", limit_mb)
+    original_asset = str(node.params.get("asset_id") or "")
+    total = len(asset_ids)
+    items: list[dict[str, Any]] = []
+    success = 0
+    failed = 0
+
+    def emit(done: int, msg: str) -> None:
+        if progress is not None:
+            progress(int(done), 100, str(msg))
+
+    try:
+        for idx, aid in enumerate(asset_ids):
+            if cancel_event is not None and cancel_event.is_set():
+                raise CancelledError("已取消")
+            node.params["asset_id"] = str(aid)
+            stem = ""
+            try:
+                asset = graph.asset(str(aid))
+                raw_stem = Path(str(asset.rel_path).replace("\\", "/")).stem
+                try:
+                    stem = cio.sanitize_name(raw_stem) if raw_stem else ""
+                except Exception:  # noqa: BLE001
+                    stem = ""
+                subdir = f"batch/{idx + 1:02d}_{stem or 'item'}"
+            except Exception:  # noqa: BLE001
+                subdir = f"batch/{idx + 1:02d}_item"
+
+            def item_progress(local: int, _total: int, msg: str, _idx=idx) -> None:
+                base = 100.0 * _idx / total
+                span = 100.0 / total
+                emit(int(base + span * max(0, min(100, int(local))) / 100.0), f"[{_idx + 1}/{total}] {msg}")
+
+            report = run_chain(
+                graph,
+                pdir,
+                progress=item_progress,
+                cancel_event=cancel_event,
+                engines=engines,
+                cache_store=cache,
+                limit_mb=limit_mb,
+                export_subdir=subdir,
+            )
+            ok = bool(report.get("ok"))
+            if ok:
+                success += 1
+            else:
+                failed += 1
+            items.append(
+                {
+                    "asset_id": str(aid),
+                    "ok": ok,
+                    "results": dict(report.get("results") or {}),
+                    "cached": list(report.get("cached") or []),
+                    "failed_node": report.get("failed_node"),
+                    "error": report.get("error", ""),
+                    "subdir": subdir,
+                }
+            )
+            emit(int(100.0 * (idx + 1) / total), f"[{idx + 1}/{total}] {'完成' if ok else '失败'}：{stem or aid}")
+    finally:
+        node.params["asset_id"] = original_asset
+
+    return {
+        "ok": failed == 0,
+        "batch": True,
+        "items": items,
+        "total": total,
+        "success": success,
+        "failed": failed,
+        "error": "" if failed == 0 else f"{failed}/{total} 个样本失败",
     }

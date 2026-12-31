@@ -37,10 +37,11 @@ from PySide6.QtWidgets import (
 from app import __version__ as APP_VERSION
 from app.canvas import io as cio
 from app.canvas.cache import CacheStore
-from app.canvas.model import NODE_TYPES, GraphError, Node, primary_chain
-from app.canvas.runner import load_rgb, run_chain
+from app.canvas.model import NODE_TYPES, GraphError, Node, execution_plan
+from app.canvas.runner import load_rgb, run_batch, run_chain
 from app.runtime.paths import PROJECT_ROOT
 from app.ui.graph import GraphScene, GraphView, Minimap
+from app.ui.graph.compare_dialog import CompareDialog
 from app.ui.graph.mask_dialog import MaskEditDialog
 from app.ui.pages.shared import BaseTaskPage, header_block, open_in_explorer
 from app.ui.prefs import APP, ORG
@@ -59,6 +60,8 @@ class CanvasPage(BaseTaskPage):
         self._loading_panel = False
         self._selected_node_id: str | None = None
         self._last_export: str | None = None
+        self._last_outputs: dict[str, Any] = {}
+        self._last_compare_dialog: CompareDialog | None = None
         self._engine_overrides: dict[str, Any] = {}
         self._build_ui()
         self._autosave_timer = QTimer(self)
@@ -75,7 +78,7 @@ class CanvasPage(BaseTaskPage):
         root.setSpacing(6)
         head, _hl = header_block(
             "创意画布",
-            "把输入图、蒙版编辑、去水印/修复、超分、AI 换装与导出连成一条处理链；支持撤销重做、缓存复用与自动保存。",
+            "把输入图、蒙版编辑、去水印/修复、超分、AI 换装、人脸增强与文生图/文生视频连成处理链；支持分支扇出、批量运行、分支对比、撤销重做、缓存复用与自动保存。",
         )
         root.addWidget(head)
 
@@ -98,8 +101,10 @@ class CanvasPage(BaseTaskPage):
             act.setToolTip(f"添加「{spec.label}」节点")
             act.triggered.connect(lambda checked=False, t=ntype: self.add_node(t))
         self.add_btn.setMenu(menu)
-        self.run_btn = self._tb("▶ 运行整条链路", self.run_pipeline, "按单链顺序执行（Ctrl+Enter），缓存命中的节点自动跳过")
+        self.run_btn = self._tb("▶ 运行整条链路", self.run_pipeline, "按拓扑顺序执行（Ctrl+Enter），缓存命中的节点自动跳过")
         self.run_btn.setObjectName("primaryBtn")
+        self.batch_btn = self._tb("批量运行…", self._on_batch_clicked, "选择多张图片，依次替换「输入图」节点并重跑整张图，结果导出到 exports/batch/")
+        self.compare_btn = self._tb("分支对比", self.open_compare_dialog, "运行后并排对比各分支终点的输出图")
         self.fit_btn = self._tb("适应视图", lambda: self.view.fit_nodes(), "缩放并居中显示全部节点")
         self.prop_chk = QCheckBox("属性面板")
         self.prop_chk.setChecked(True)
@@ -113,7 +118,7 @@ class CanvasPage(BaseTaskPage):
         self.cache_limit_spin.setValue(self.cache_limit_mb())
         self.cache_limit_spin.setToolTip("画布推理缓存目录上限（超出后按最久未用自动清理）")
         self.cache_limit_spin.valueChanged.connect(self._on_cache_limit_changed)
-        for w in (self.new_btn, self.open_btn, self.save_btn, self.add_btn, self.run_btn, self.fit_btn, self.prop_chk):
+        for w in (self.new_btn, self.open_btn, self.save_btn, self.add_btn, self.run_btn, self.batch_btn, self.compare_btn, self.fit_btn, self.prop_chk):
             bar.addWidget(w)
         bar.addStretch(1)
         self.project_label = QLabel("")
@@ -221,7 +226,7 @@ class CanvasPage(BaseTaskPage):
         return btn
 
     def controls_for_busy(self) -> list:
-        return [self.new_btn, self.open_btn, self.save_btn, self.add_btn, self.run_btn, self.view, self.cache_btn]
+        return [self.new_btn, self.open_btn, self.save_btn, self.add_btn, self.run_btn, self.batch_btn, self.view, self.cache_btn]
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
         if obj is self.view and event.type() == QEvent.Type.Resize:
@@ -548,10 +553,10 @@ class CanvasPage(BaseTaskPage):
             chk.toggled.connect(lambda v, nid=node.id, k=key: self._commit_param(nid, k, bool(v)))
             return chk
         # str
-        if key == "text":
+        if ptype == "text" or key == "text":
             te = QPlainTextEdit()
             te.setPlainText(str(value or ""))
-            te.setMinimumHeight(96)
+            te.setMinimumHeight(80)
             te.textChanged.connect(lambda nid=node.id, k=key, w=te: self._commit_param(nid, k, w.toPlainText()))
             return te
         edit = QLineEdit(str(value or ""))
@@ -751,7 +756,7 @@ class CanvasPage(BaseTaskPage):
             return
         graph = self.scene.graph
         try:
-            primary_chain(graph)
+            execution_plan(graph)
         except GraphError as exc:
             self._set_status(f"无法运行：{exc}")
             return
@@ -774,23 +779,135 @@ class CanvasPage(BaseTaskPage):
         self._refresh_thumbnails()
         self._refresh_property_panel()
         self._update_project_label()
+        if res.get("batch"):
+            self._last_outputs = {}
+            items = res.get("items") or []
+            ok_n = int(res.get("success", 0) or 0)
+            total = int(res.get("total", len(items)) or len(items))
+            last_path = None
+            for item in items:
+                results = item.get("results") or {}
+                if results:
+                    last_path = next(reversed(list(results.values())), None)
+            if last_path:
+                self._last_export = last_path
+                self.export_label.setText(f"最近导出：{last_path}")
+                self.open_out_btn.setEnabled(True)
+            if res.get("ok"):
+                self._set_status(f"批量运行完成：成功 {ok_n}/{total} 个样本。")
+            else:
+                err = res.get("error") or "部分样本失败"
+                self._set_status(f"批量运行结束：成功 {ok_n}/{total}，{err}。")
+            return
         if res.get("ok"):
+            self._last_outputs = res.get("outputs") or {}
             cached_n = len(res.get("cached") or [])
             results = res.get("results") or {}
             export_path = next(reversed(list(results.values())), None) if results else None
             self._last_export = export_path
-            if export_path:
+            if len(results) > 1:
+                self.export_label.setText(f"已导出 {len(results)} 个结果，最近：{export_path}")
+                self.open_out_btn.setEnabled(True)
+                self._set_status(f"运行完成（缓存命中 {cached_n} 个节点），共导出 {len(results)} 个结果。")
+            elif export_path:
                 self.export_label.setText(f"已导出：{export_path}")
                 self.open_out_btn.setEnabled(True)
                 self._set_status(f"运行完成（缓存命中 {cached_n} 个节点），已导出：{export_path}")
             else:
                 self._set_status(f"运行完成（缓存命中 {cached_n} 个节点）。")
         else:
+            self._last_outputs = res.get("outputs") or {}
             failed = res.get("failed_node")
             if failed and self.scene.node_item(failed) is not None:
                 self.scene.clearSelection()
                 self.scene.node_item(failed).setSelected(True)
             self._set_status(f"运行失败：{res.get('error', '未知错误')}")
+
+    # ---------------- 分支对比 ----------------
+    def collect_compare_items(self) -> list[tuple[str, Any]]:
+        """收集上次运行结果中所有分支终点（叶子节点）的图片输出，供分支对比使用。"""
+        graph = self.scene.graph
+        runnable = {n.id for n in graph.nodes if NODE_TYPES[n.type].runnable}
+        if not runnable or not self._last_outputs:
+            return []
+        has_out_edges = {e.src for e in graph.edges if e.src in runnable and e.dst in runnable}
+        items: list[tuple[str, Any]] = []
+        for node in graph.nodes:
+            if node.id not in runnable or node.id in has_out_edges:
+                continue
+            out = (self._last_outputs.get(node.id) or {}).get("ports") or {}
+            img = out.get("image")
+            if img is None:
+                continue
+            label = node.title or NODE_TYPES[node.type].label
+            items.append((label, img))
+        return items
+
+    def open_compare_dialog(self) -> CompareDialog | None:
+        items = self.collect_compare_items()
+        if not items:
+            self._set_status("暂无可对比的分支输出：请先运行包含导出或分支终点的链路。")
+            return None
+        dlg = CompareDialog(items, self)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self._last_compare_dialog = dlg
+        dlg.show()
+        self._set_status(f"已打开分支对比（{len(items)} 个分支输出）。")
+        return dlg
+
+    # ---------------- 批量运行 ----------------
+    def _on_batch_clicked(self) -> None:
+        if self._busy:
+            return
+        files, _ = QFileDialog.getOpenFileNames(self, "选择批量处理的图片", "", IMAGE_FILTER)
+        if not files:
+            return
+        self.run_batch_files(files)
+
+    def run_batch_files(self, paths: list[str] | tuple[str, ...]) -> bool:
+        """导入所选图片为工程资源并启动批量运行（每个样本替换「输入图」节点后重跑整图）。"""
+        if self._busy:
+            return False
+        graph = self.scene.graph
+        try:
+            execution_plan(graph)
+        except GraphError as exc:
+            self._set_status(f"无法批量运行：{exc}")
+            return False
+        input_node = next((n for n in graph.nodes if n.type == "image_input"), None)
+        if input_node is None:
+            self._set_status("无法批量运行：画布中缺少「输入图」节点。")
+            return False
+        if not paths:
+            self._set_status("未选择批量输入图片。")
+            return False
+        pdir = self._ensure_project_dir()
+        asset_ids: list[str] = []
+        for p in paths:
+            try:
+                asset = cio.import_asset(graph, pdir, p, kind="image", prefix="batch_")
+            except Exception as exc:  # noqa: BLE001
+                self._set_status(f"批量输入导入失败：{p}（{exc}）")
+                return False
+            asset_ids.append(asset.id)
+        limit_mb = self.cache_limit_mb()
+        engines = dict(self._engine_overrides) if self._engine_overrides else None
+
+        def job(progress, cancel_event):
+            return run_batch(
+                graph,
+                pdir,
+                input_node.id,
+                asset_ids,
+                progress=progress,
+                cancel_event=cancel_event,
+                engines=engines,
+                limit_mb=limit_mb,
+            )
+
+        self.export_label.setText("")
+        self.start_job(job, self._on_run_success)
+        return True
 
     def _on_worker_failed(self, message: str) -> None:
         # 不使用阻塞式弹窗，结果统一落在状态栏与节点状态上

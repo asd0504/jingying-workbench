@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 # 需要/允许进入缓存的节点类型（输入/蒙版直通/导出为廉价操作，不缓存）
-CACHEABLE_TYPES = {"inpaint_lama", "upscale", "outfit"}
+CACHEABLE_TYPES = {"inpaint_lama", "upscale", "outfit", "face_restore", "text2img"}
 
 DEFAULT_LIMIT_MB = 2048
 INDEX_FILENAME = "index.json"
