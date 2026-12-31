@@ -248,3 +248,14 @@
   - 新增 pp/canvas/io.py：工程目录 project.jycanvas（schema_version=1）、原子保存 + 备份轮转 bak1..bak5、autosave 与 newer_than_main 判断、resolve_asset 越界校验（拒绝绝对路径与 ..）、import_asset 复制 + sha256 + 尺寸、sanitize_name、list_projects；修复 sanitize_name 仅由非法字符替换出的下划线组成的名字（如 "///"）也被拒绝。
   - 新增 	ests/test_v012_canvas.py 13 例：注册表、序列化往返、删节点清边、连线拒绝（无端口/类型不匹配/自环/重复/目标占用）、成环与重复 id/非法状态校验、单链错误分支、下游 mask 成环拒绝、工程新建/往返、备份轮转、损坏 JSON/不支持 schema/非法图保存拒绝、名称清洗与路径越界、资源导入与自动保存、项目列表。QT_QPA_PLATFORM=offscreen pytest -q tests/test_v012_canvas.py → 13 passed in 0.77s。
   - 计划书 docs/V0.12-CREATIVE_CANVAS_PLAN.md 里程碑表 M1 已勾选。本地提交 cda21e3（未 push、未打 tag）。下一步：M2 画布场景/节点/连线/视图 UI 原型（app/ui/canvas/*），或 b3 P0（BiRefNet-lite / MobileSAM ONNX 下载与推理预研）。
+
+- 2026-12-31（M2 画布 UI 原型）：新增 `app/ui/graph/` 图元层并全部有单测：
+  - 目录改名说明：工程原有 `app/ui/canvas.py`（ImageCanvas 蒙版编辑器），新建同名包 `app/ui/canvas/` 会遮蔽旧模块导致 `from app.ui.canvas import ImageCanvas` 失败，故新包定名 `app/ui/graph/`（`app/ui/canvas.py` 未动）；计划书 §2.2 已补实现注记。
+  - `commands.py`：AddNode/RemoveNode（连带恢复关联边）/MoveNode（按节点 id 合并）/AddEdge/RemoveEdge/ChangeParam（按 node+key 合并）/Rename 命令，redo/undo 保持数据模型与图元同步。
+  - `node_item.py`：QGraphicsObject 圆角卡片（标题栏、状态圆点与状态色边框、缩略图、文字备注、参数摘要、端口圆点、运行中进度条、选中高亮、tooltip 状态/缓存键/错误）；`port_at` 端口命中；拖动结束提交移动命令；双击发 nodeDoubleClicked。
+  - `edge_item.py`：三次贝塞尔连线，随节点移动实时更新（`update_path`），按端口类型着色，选中高亮，加宽点击热区。
+  - `scene.py`：GraphScene 持有 Graph 与 QUndoStack（上限 200），`create_node/request_edge（非法连接回滚并 edgeRejected 提示）/remove_node/remove_edge/commit_node_move/set_param/rename_node/delete_selected/set_node_status/selected_nodes`，动态 sceneRect。
+  - `view.py`：GraphView 滚轮锚点缩放 0.1–4.0、中键/右键/空格+左键平移、RubberBand 框选、端口拖线预览（虚线随鼠标，松开吸附目标或取消）、Esc 取消/Delete 删除/Ctrl+Z/Y 撤销重做/Ctrl+S 保存请求/Ctrl+Enter 运行请求/Ctrl+0 复位、`fit_nodes`。
+  - `minimap.py`：Minimap 180×120 自绘节点包围盒与视口矩形，点击/拖动跳转，随视图滚动/缩放刷新。
+  - 测试：`tests/test_v012_canvas.py` 新增 4 例 GUI 用例（图元/连线/移动跟随/非法连接提示/缩放限幅/小地图绘制；撤销重做栈；移动合并；框选删除与工程保存重载），`QT_QPA_PLATFORM=offscreen pytest -q tests/test_v012_canvas.py` → 17 passed in 1.08s；离屏渲染预览图确认卡片/连线/端口/小地图绘制正常。计划书里程碑表 M2 已勾选。本地提交 `87d9e11`（未 push、未打 tag）。
+  - 下一步：M3 页面接入（`app/ui/pages/canvas_page.py` 工具栏/属性面板/菜单快捷键、主窗口第 16 页「创意画布」与 15→16 断言更新）。
