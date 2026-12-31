@@ -834,3 +834,24 @@ tests/test_v060.py             v0.6.0 新增 5 例测试
   - `CanvasPage` 工具栏新增「批量运行…」（多选图片→`cio.import_asset` 导入→`run_batch` Worker）与「分支对比」（`collect_compare_items` 收集叶子节点上次运行输出→`CompareDialog.show()`）；属性面板对 `text` 类型参数使用多行输入框；批量结果状态栏显示成功数/总数与最近导出。
 - 测试：新增 `tests/test_v013_canvas.py`（12 例，覆盖扇出、缓存键变化、批量、桩生成引擎、页面扇出对比与批量运行）。
 - 打包脚本 `scripts/build_windows.ps1` 增补隐藏导入 `app.ui.graph.compare_dialog`、`app.engines.text2img`、`app.engines.video_gen`。
+
+## 26. 模型部署 2.0：Ollama 四态检测、按需拉取与对话助手联动（v0.14.0，2026-12-31）
+
+- **引擎 `app/engines/deploy.py`**：
+  - `detect_ollama()` 新增 `state` / `state_label` / `checked_at`，四态为 `not_installed`（未安装）、`installed_not_running`（已安装未运行）、`running_no_models`（运行中暂无模型）、`ready`（就绪）；保留 `installed` / `running` / `models` / `detail` 兼容字段。
+  - Ollama 模型目录映射：目录 chat 分类（backend=ollama）→ `ollama_tag`（`OLLAMA_TAGS` 兜底），`normalize_ollama_tag()` 对无标签名补 `:latest` 后比较；`recommended_ollama_models(profile, installed_models)` 返回当前显存档位推荐、体积、许可与是否已安装。
+  - `start_ollama(timeout)`：仅在检测到可执行文件且服务未运行时，以无窗口方式启动 `ollama serve` 并轮询 `/api/tags`，不安装、不下载。
+  - `pull_model(tag, progress_cb, cancel_event)`：POST `{ollama_url}/api/pull`（`{"name", "stream": true}`），逐行解析 JSON 的 `total/completed/status` 并回调百分比；`cancel_event` 置位抛 `CancelledError`；服务端 `error` 字段转 `RuntimeError`。仅由部署页确认后调用。
+  - `install_commands_text()` / `pull_command()` / `diagnostic_summary()` 提供可复制命令与部署诊断（不含 API Key）。
+  - `BACKENDS[ollama].hint` 明确安装包不捆绑 Ollama，模型由用户在部署页点击拉取。
+- **部署页 `app/ui/pages/deploy_page.py`**：
+  - 顶部新增「部署就绪清单」（检测显卡 / 安装 Ollama / 启动服务 / 拉取对话模型，✅/⬜ 标记）与「复制诊断摘要」。
+  - 外部后端卡片状态徽章改为 `● 就绪 / ◐ 已安装未运行 / ◐ 运行中（暂无模型）/ ○ 未安装`，Ollama 显示已装模型与检测时间，并新增「启动服务」按钮（仅已安装未运行时可用）。
+  - 新增「Ollama 本地模型（按需拉取）」卡片：推荐列表（✓ 已安装 / ○ 未安装）、模型标签下拉（可编辑）、「拉取所选模型」（服务运行时可点；`QMessageBox.question` 体积确认；`BaseTaskPage.start_job` 后台拉取 + 进度条 + 底部「取消」）、复制安装/拉取命令、复制拉取命令、重新检测模型、打开 Ollama 下载页；失败/取消在状态栏反馈，不弹窗；`refresh_actions()` 随 `_busy` 与运行状态同步按钮可用性。
+- **对话助手 `app/ui/pages/chat_page.py`**：
+  - 新增页面内非阻塞提示条（`error_banner` + `error_label` + 「去模型部署处理」「改用在线 API」「重试」），`_on_worker_failed` 覆盖基类不再弹 `QMessageBox`，对连接被拒（10061/refused）、模型不存在等给出针对本地/在线的清晰文案。
+  - `_apply_provider(provider, preserve=False)`：本地模式下根据四态更新状态文案；运行且已有模型时用已安装模型填充 `model_combo`，若保存/当前模型未安装则自动选第一个已安装模型；未安装 / 未启动 / 无模型 / 所选模型未安装时显示提示条并引导去部署页或改用在线 API。
+  - `_on_send` 发送前快速探测 Ollama，未就绪时阻止发送并在页面内提示（保留输入内容）；`_on_retry` 按上次动作重试发送或刷新模型；`on_page_shown` 以 `preserve=True` 刷新状态与模型下拉。
+  - 主窗口 `app/ui/main_window.py` 新增 `go_to_page(title)`，供「去模型部署处理」按导航标题切换页面。
+- **测试**：`tests/test_v014_deploy.py` 15 例（四态检测、标签归一化/已安装匹配、推荐模型标记、`pull_model` 进度/取消/错误、`start_ollama`、命令与诊断文本、部署页清单/确认取消/按钮联动、对话页提示条不弹窗/模型下拉/发送前探测/切换部署页）。
+- **约束**：不随包分发 Ollama 或模型，不静默下载二进制/模型；体积确认后才调用 `/api/pull`；拉取可取消。

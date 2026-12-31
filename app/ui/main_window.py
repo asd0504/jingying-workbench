@@ -650,6 +650,14 @@ class MainWindow(QMainWindow):
             btn.setChecked(i == index)
             btn.blockSignals(False)
 
+    def go_to_page(self, title: str) -> bool:
+        """按导航标题切换页面（供页面内引导按钮调用，如对话助手 → 模型部署）。"""
+        idx = self._nav_index_by_title.get(str(title or "").strip())
+        if idx is None:
+            return False
+        self._switch_page(idx)
+        return True
+
     def _switch_page(self, index: int) -> None:
         if index < 0 or index >= self.pages.count():
             return
