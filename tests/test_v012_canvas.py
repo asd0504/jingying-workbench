@@ -246,3 +246,128 @@ def test_list_projects(tmp_path: Path) -> None:
     names = [r["name"] for r in rows]
     assert set(names) == {"p1", "p2"}
     assert rows[0]["name"] == "p2"
+
+# ---------------- M2 画布图元与撤销栈（offscreen GUI） ----------------
+def _make_view(qtbot):
+    from app.ui.graph import GraphScene, GraphView, Minimap
+
+    scene = GraphScene()
+    view = GraphView(scene)
+    mini = Minimap(view)
+    view.minimap = mini
+    scene._mini = mini  # 防止被 GC
+    view.resize(900, 620)
+    view.show()
+    qtbot.wait(30)
+    return scene, view, mini
+
+
+def test_scene_items_and_edges(qtbot) -> None:
+    scene, view, mini = _make_view(qtbot)
+    n1 = scene.create_node("image_input", (0, 0))
+    n2 = scene.create_node("mask_edit", (360, 0))
+    n3 = scene.create_node("export", (720, 0))
+    assert scene.node_item(n1.id) is not None and scene.node_item(n2.id) is not None
+    e1 = scene.request_edge(n1.id, "image", n2.id, "image")
+    e2 = scene.request_edge(n2.id, "image", n3.id, "image")
+    assert e1 is not None and e2 is not None
+    ei = scene.edge_item(e1.id)
+    assert ei is not None and not ei.path().isEmpty()
+    # 非法连接：重复边 / 类型不符 / 自环 均返回 None 且发出提示
+    msgs: list[str] = []
+    scene.edgeRejected.connect(msgs.append)
+    assert scene.request_edge(n1.id, "image", n2.id, "image") is None
+    assert scene.request_edge(n2.id, "mask", n3.id, "image") is None
+    assert scene.request_edge(n2.id, "image", n2.id, "image") is None
+    assert len(msgs) == 3
+    # 节点移动后连线路径端点跟随
+    before = ei.path().pointAtPercent(1.0)
+    ni = scene.node_item(n2.id)
+    ni.setPos(360, 220)
+    scene.commit_node_move(n2.id, (360, 0), (360, 220))
+    after = ei.path().pointAtPercent(1.0)
+    assert abs(after.y() - before.y()) > 20
+    # 缩略图与状态刷新
+    from PySide6.QtGui import QPixmap
+
+    pm = QPixmap(64, 48)
+    pm.fill()
+    ni.set_thumbnail(pm)
+    scene.set_node_status(n2.id, "done", "abc123")
+    assert scene.graph.node(n2.id).status == "done"
+    assert "abc123" in ni.toolTip()
+    # 视图缩放限幅与小地图绘制
+    view.set_zoom(0.01)
+    assert view.zoom == pytest.approx(0.1)
+    view.set_zoom(99)
+    assert view.zoom == pytest.approx(4.0)
+    view.reset_view()
+    mini.refresh()
+    assert not view.grab().isNull() and not mini.grab().isNull()
+
+
+def test_undo_redo_stack(qtbot) -> None:
+    scene, _view, _mini = _make_view(qtbot)
+    n1 = scene.create_node("image_input", (10, 20))
+    assert scene.graph.nodes and scene.node_item(n1.id) is not None
+    scene.undo_stack.undo()
+    assert not scene.graph.nodes and scene.node_item(n1.id) is None
+    scene.undo_stack.redo()
+    assert len(scene.graph.nodes) == 1 and scene.node_item(n1.id) is not None
+
+    n2 = scene.create_node("mask_edit", (300, 20))
+    edge = scene.request_edge(n1.id, "image", n2.id, "image")
+    assert edge is not None
+    scene.remove_node(n1.id)
+    assert len(scene.graph.nodes) == 1 and not scene.graph.edges and scene.edge_item(edge.id) is None
+    scene.undo_stack.undo()
+    assert len(scene.graph.nodes) == 2 and len(scene.graph.edges) == 1
+    assert scene.node_item(n1.id) is not None and scene.edge_item(edge.id) is not None
+
+    # 参数修改与合并撤销
+    scene.set_param(n2.id, "mask_asset_id", "a1")
+    assert scene.graph.node(n2.id).params["mask_asset_id"] == "a1"
+    scene.undo_stack.undo()
+    assert scene.graph.node(n2.id).params["mask_asset_id"] == ""
+
+    # 改名
+    scene.rename_node(n2.id, "我的蒙版")
+    assert scene.graph.node(n2.id).title == "我的蒙版"
+    scene.undo_stack.undo()
+    assert scene.graph.node(n2.id).title == "蒙版编辑"
+
+
+def test_move_commands_merge(qtbot) -> None:
+    scene, _view, _mini = _make_view(qtbot)
+    n1 = scene.create_node("image_input", (0, 0))
+    count0 = scene.undo_stack.count()
+    scene.commit_node_move(n1.id, (0, 0), (50, 60))
+    assert scene.graph.node(n1.id).pos == (50, 60)
+    assert scene.node_item(n1.id).pos().x() == pytest.approx(50)
+    scene.commit_node_move(n1.id, (50, 60), (80, 90))
+    assert scene.undo_stack.count() == count0 + 1  # 连续移动合并为一步
+    assert scene.graph.node(n1.id).pos == (80, 90)
+    scene.undo_stack.undo()
+    assert scene.graph.node(n1.id).pos == (0, 0)
+    assert scene.node_item(n1.id).pos().x() == pytest.approx(0)
+
+
+def test_delete_selected_and_save_load_scene(qtbot, tmp_path) -> None:
+    from app.canvas import io as cio
+
+    scene, _view, _mini = _make_view(qtbot)
+    g, pdir = cio.new_project(tmp_path, "ui")
+    scene.load_graph(g)
+    n1 = scene.create_node("image_input", (0, 0))
+    n2 = scene.create_node("export", (400, 0))
+    scene.request_edge(n1.id, "image", n2.id, "image")
+    scene.node_item(n1.id).setSelected(True)
+    scene.delete_selected()
+    assert len(scene.graph.nodes) == 1 and not scene.graph.edges
+    scene.undo_stack.undo()
+    assert len(scene.graph.nodes) == 2 and len(scene.graph.edges) == 1
+    cio.save_project(scene.graph, pdir)
+    g2 = cio.load_project(pdir)
+    scene.load_graph(g2)
+    assert len(scene.node_items()) == 2 and len(scene.edge_items()) == 1
+    assert scene.undo_stack.count() == 0
