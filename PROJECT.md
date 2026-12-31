@@ -259,3 +259,10 @@
   - `minimap.py`：Minimap 180×120 自绘节点包围盒与视口矩形，点击/拖动跳转，随视图滚动/缩放刷新。
   - 测试：`tests/test_v012_canvas.py` 新增 4 例 GUI 用例（图元/连线/移动跟随/非法连接提示/缩放限幅/小地图绘制；撤销重做栈；移动合并；框选删除与工程保存重载），`QT_QPA_PLATFORM=offscreen pytest -q tests/test_v012_canvas.py` → 17 passed in 1.08s；离屏渲染预览图确认卡片/连线/端口/小地图绘制正常。计划书里程碑表 M2 已勾选。本地提交 `87d9e11`（未 push、未打 tag）。
   - 下一步：M3 页面接入（`app/ui/pages/canvas_page.py` 工具栏/属性面板/菜单快捷键、主窗口第 16 页「创意画布」与 15→16 断言更新）。
+
+- 2026-12-31（M3–M8 完成，v0.12.0 出包）：创意画布接入主窗口并打包验收：
+  - 已完成（代码提交 d9123ff）：`app/ui/pages/canvas_page.py`、`app/canvas/cache.py`（缓存键 + LRU 2GB）、`app/canvas/runner.py`（单链执行器，LaMa 去水印/Real-ESRGAN 超分/outfit/export 引擎）、`app/ui/graph/mask_dialog.py`、主窗口第 16 页「创意画布」（创作组 [8,9,10,15]）、2 秒防抖自动保存、测试更新（`tests/test_v012_canvas.py`、`tests/test_workbench_gui.py`、`tests/test_v060.py`）；版本号 0.12.0（`app/__init__.py`、`pyproject.toml`、`app/mcp_server.py`）；`scripts/build_windows.ps1` 补充 `app.canvas.*`、`app.ui.graph.*`、`app.ui.pages.canvas_page` 隐藏导入；README 增补 v0.12.0 说明。
+  - 测试：专项 `tests/test_v012_canvas.py` + `tests/test_v0113_model_catalog_license.py` 31 passed；`tests/test_workbench_gui.py::test_workbench_navigation` 1 passed；全量 `QT_QPA_PLATFORM=offscreen pytest -q`：**203 passed, 8 skipped in 302.82s**（日志 `J:\dev\.cache\logs\jingying-pytest-20261231-v0120.log`）。
+  - 构建：`scripts\build_windows.ps1` 完成（日志 `J:\dev\.cache\logs\jingying-build-0120.log`），PyInstaller 打包后 prune 移除 6344 文件释放 144.7MB，产物 `dist\JingYing` 569 文件 4.64GB，`file_manifest.json` version 0.12.0；`dist\release\latest.json` 更新为 0.12.0（旧清单备份 `latest-0.11.2.json`）。冻结版 `dist\JingYing\JingYing.exe` 启动后 12 秒存活验证通过（旧版 latest.json 备份后覆盖）。
+  - 安装包：`scripts\build_installer.ps1` 完成（日志 `J:\dev\.cache\logs\jingying-installer-0120.log`），`dist\净影工作台-0.12.0-安装包.exe` 2,003,902,807 bytes（1.87GB），SHA256 `64CC32D03852856FDB23EF936376192D757DF6A35D9ED21A98530F6D43FF69B5`；旧安装包 0.11.1/0.11.2 保留。未覆盖本机安装版（`J:\Programs\JingYing` 仍 0.11.2，待用户确认）。
+  - 文档：`docs/V0.12-CREATIVE_CANVAS_PLAN.md` M1–M8 勾选并追加 §11「实施结果（v0.12.0，2026-12-31）」；`docs/ARCHITECTURE.md` 追加 §24 创意画布。未做：cutout 节点（BiRefNet，依赖 B3 P1）、M9（生成节点/多分支/批量）；未 push、未打 tag。

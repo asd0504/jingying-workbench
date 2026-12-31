@@ -796,3 +796,22 @@ tests/test_v060.py             v0.6.0 新增 5 例测试
 - 模型注册表新增 `codeformer-v010`：`codeformer.pth`，376,637,898 B，来源 GitHub Release v0.1.0，分类 `face_restore`；`ALL_MODEL_KEYS=12`，`FEATURE_MODELS` 增加 `face_restore`。SHA256 采用社区模型清单 `1009e537…84b7`，需在官方源完整下载后复核。
 - `settings_page.py` 增加模型说明；`build_windows.ps1` 增加 `app.engines.face_restore` 与 `app.engines.vendor.codeformer_arch` 隐藏导入。
 - 测试：`tests/test_face_restore.py` 覆盖注册/审查、对齐、贴回、多人脸进度、无人脸/取消、文件往返和 UI 授权门禁。真实 359 MB 权重因官方下载速度过慢未完成端到端推理验证。
+
+---
+
+## 24. 创意画布（v0.12.0，2026-12-31）
+
+- 新增第 16 个侧栏页面「创意画布」（index 15，归入「创作」组 `[8, 9, 10, 15]`），`MainWindow.canvas_page` 懒加载 `app/ui/pages/canvas_page.py` 的 `CanvasPage(BaseTaskPage)`。
+- 纯逻辑层 `app/canvas/`（不依赖 Qt）：
+  - `model.py`：7 类节点注册表（`image_input / text_note / mask_edit / inpaint_lama / upscale / outfit / export`）、`Graph/Node/Edge/Asset` 序列化、`validate_graph`、单链 `primary_chain`；
+  - `io.py`：`.jycanvas`（schema_version=1）原子保存与 bak1–5 备份、autosave、资源路径越界校验、`import_asset`（复制 + sha256 + 尺寸）、`list_projects`；
+  - `cache.py`：`compute_cache_key`（节点类型 + 净化参数 + 上游缓存键 + 权重文件大小/mtime 签名，sha256）、`CacheStore`（`cache/<key 前 16 位>.png`、`index.json`、按 mtime 的 LRU 淘汰、`limit_mb` 默认 2048）；
+  - `runner.py`：单链逐节点执行，`image_input/mask_edit` 廉价直通，`inpaint_lama`（LaMa TorchScript）、`upscale`（Real-ESRGAN，2× 时先 4× 再 Lanczos）、`outfit`（仅 AI 生成图合规检查）、`export`（`exports/<filename>`）；进度回调 `(done, total, msg)`、`CancelledError` 取消、失败节点置 `failed` 并写入 `params["error"]` 阻断下游，节点 `status/cache_key` 写回 Graph。
+- UI 图元层 `app/ui/graph/`（避开既有 `app/ui/canvas.py` 的 `ImageCanvas` 命名冲突）：
+  - `commands.py`（AddNode/RemoveNode/MoveNode 合并/AddEdge/RemoveEdge/ChangeParam 合并/Rename，`QUndoStack` 上限 200）；
+  - `scene.py`（`GraphScene`：模型 + 图元 + 撤销栈；`create_node/request_edge/remove_node/remove_edge/commit_node_move/set_param/rename_node/delete_selected/set_node_status`；动态 sceneRect）；
+  - `node_item.py`（圆角卡片、状态色、缩略图/文字备注/参数摘要、端口圆点、进度条、tooltip）、`edge_item.py`（三次贝塞尔、按端口类型着色、随节点移动刷新）；
+  - `view.py`（`GraphView`：滚轮锚点缩放 0.1–4.0、中键/右键/空格+左键平移、RubberBand 框选、端口拖线预览、Esc/Delete/Ctrl+Z/Y/S/Enter/0 快捷键、`fit_nodes`）；
+  - `minimap.py`（节点包围盒 + 视口矩形，点击/拖动跳转）；`mask_dialog.py`（复用 `ImageCanvas` 编辑蒙版，确定后写回工程 `assets/` 并置下游 `stale`）。
+- 页面：工具栏（新建/打开/保存、添加节点菜单、运行整条链路、适应视图、属性面板开关、缓存上限 MB 与清理缓存）、属性面板（标题改名、状态/缓存键/错误、缩略图、按参数类型生成表单、资源选择导入、导出位置）、2 秒防抖自动保存、打开较新 autosave 时询问恢复；运行通过 `BaseTaskPage.start_job` + `Worker` 线程，取消/失败不弹阻塞弹窗。
+- 打包：`scripts/build_windows.ps1` 增加 `app.canvas.*`、`app.ui.graph.*`、`app.ui.pages.canvas_page` 隐藏导入。
