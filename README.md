@@ -2,7 +2,7 @@
 
 本地优先的 Windows 桌面软件（Python 3.12 + PySide6 + PyTorch CUDA + FFmpeg），用于处理自己拥有版权或已获授权的图片 / 视频 / 文稿素材。
 
-> 当前阶段：**v0.11.1 · 十五模块在线+离线工作台**（在 v0.11.0 的 OCR 自动选区、移动水印跟踪、隐私打码页之后，新增 CodeFormer 授权人脸增强实验入口；延续 v0.10.0 的前后对比、长视频断点续跑、文稿差异高亮、AI 超分 Real-ESRGAN）（去水印 / 快速高清 / 格式转换 / 分离音视频 / AI 换装 / 文稿净化 / 批量处理 / 小组联动 / 视频生成 / 文生图 / **对话助手** / **模型部署** / 设置与模型 / API 与 MCP / **隐私打码**），含六套主题、最近文件、全局拖放分派、单实例唤起、NVIDIA **4–24GB 六档显存自适应**（4/6/8/12/16/24GB，覆盖 RTX 3050 Laptop / 4050 Laptop / 5060 桌面端与笔记本 / 3060 12G / 4080 16G / 4090 24G）、统一模型选择与按需下载（不随安装包分发、不自动下载、下载前安全审查与许可证确认）、模型安全审查（来源白名单 / SHA256 / safetensors 头与 pickle 静态扫描）、模型本体内容审查（SD1.5 safety_checker + 提示词规则）、双模式视频生成与文生图（文生图可选外部 stable-diffusion.cpp 后端）、本地 Ollama + 在线 API 双模式对话助手、外部后端部署助手、GitHub Device Flow 登录与 Releases 更新源、通用应用内更新（HTTPS/本地/GitHub 清单 + 文件级增量 + 回滚）、分组侧栏重排版与页面懒加载、旧更新/缓存清理与构建产物裁剪。架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，工作记忆见 [PROJECT.md](PROJECT.md)，在线+离线方案见 [docs/ONLINE_OFFLINE_PLAN.md](docs/ONLINE_OFFLINE_PLAN.md)，MCP 接入见 [docs/MCP_PLUGIN.md](docs/MCP_PLUGIN.md)，打包与更新见 [docs/PACKAGING.md](docs/PACKAGING.md)。
+> 当前阶段：**v0.11.2 · 十五模块在线+离线工作台**（v0.11.2 修复 AI 换装等页面首次切换时同步加载 GPU 依赖造成的界面卡顿，并增加冻结版诊断日志；v0.11.1 新增 CodeFormer 授权人脸增强实验入口；延续 v0.10.0 的前后对比、长视频断点续跑、文稿差异高亮、AI 超分 Real-ESRGAN）（去水印 / 快速高清 / 格式转换 / 分离音视频 / AI 换装 / 文稿净化 / 批量处理 / 小组联动 / 视频生成 / 文生图 / **对话助手** / **模型部署** / 设置与模型 / API 与 MCP / **隐私打码**），含六套主题、最近文件、全局拖放分派、单实例唤起、NVIDIA **4–24GB 六档显存自适应**（4/6/8/12/16/24GB，覆盖 RTX 3050 Laptop / 4050 Laptop / 5060 桌面端与笔记本 / 3060 12G / 4080 16G / 4090 24G）、统一模型选择与按需下载（不随安装包分发、不自动下载、下载前安全审查与许可证确认）、模型安全审查（来源白名单 / SHA256 / safetensors 头与 pickle 静态扫描）、模型本体内容审查（SD1.5 safety_checker + 提示词规则）、双模式视频生成与文生图（文生图可选外部 stable-diffusion.cpp 后端）、本地 Ollama + 在线 API 双模式对话助手、外部后端部署助手、GitHub Device Flow 登录与 Releases 更新源、通用应用内更新（HTTPS/本地/GitHub 清单 + 文件级增量 + 回滚）、分组侧栏重排版与页面懒加载、旧更新/缓存清理与构建产物裁剪。架构见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，工作记忆见 [PROJECT.md](PROJECT.md)，在线+离线方案见 [docs/ONLINE_OFFLINE_PLAN.md](docs/ONLINE_OFFLINE_PLAN.md)，MCP 接入见 [docs/MCP_PLUGIN.md](docs/MCP_PLUGIN.md)，打包与更新见 [docs/PACKAGING.md](docs/PACKAGING.md)。
 
 ## 已实现功能（左侧导航）
 
@@ -30,7 +30,9 @@
 
 **v0.11.0 新增**：去水印页「OCR 自动选区」（RapidOCR PP-OCRv4，按需下载约 16.2 MB，多帧聚类 + 边角/短文本/小字号启发式打分 + 候选勾选对话框）与「移动水印跟踪」开关（首帧选区模板逐帧跟随、速度外推与丢失保护，移动模式下不做分片断点续跑）；新增「隐私打码」页（YuNet 自动人脸 + OCR 敏感文字 + 手动区域，马赛克/高斯模糊/纯色遮挡，图片与视频保留原音轨，支持前后对比）；批量处理新增 `privacy_mask` 自动工作流、小组联动新增自动/人工隐私打码分工；模型注册表新增 `yunet-face` 与 `rapidocr-v4`，仍按需下载不随包分发。CodeFormer/GFPGAN 去码/人脸修复在 v0.11.0 发布时未纳入；v0.11.1 已按用户确认选择 CodeFormer 非商用路线补入图片版授权人脸增强。
 
-**v0.11.1 增量（开发中）**：快速高清页新增「授权人脸增强（CodeFormer，实验）」模式；使用 YuNet 五点关键点做 FFHQ 512 对齐、CodeFormer 推理和羽化贴回，支持保真度参数、素材授权勾选、前后对比与输出提示；新增 `codeformer-v010` 模型注册（约 359 MB，NTU S-Lab License 1.0 非商用，不随安装包分发）和 `app/engines/vendor/codeformer_arch.py` 无 BasicSR 推理结构。当前不支持视频、批量、GFPGAN 和官方人脸解析背景融合；新增 8 个测试并更新高清页模式断言，全量 **169 passed, 8 skipped**，但真实权重下载/推理尚未在本机完成端到端验证。
+**v0.11.1 增量**：快速高清页新增「授权人脸增强（CodeFormer，实验）」模式；使用 YuNet 五点关键点做 FFHQ 512 对齐、CodeFormer 推理和羽化贴回，支持保真度参数、素材授权勾选、前后对比与输出提示；新增 `codeformer-v010` 模型注册（约 359 MB，NTU S-Lab License 1.0 非商用，不随安装包分发）和 `app/engines/vendor/codeformer_arch.py` 无 BasicSR 推理结构。真实权重下载、单图 E2E、8 组复杂样本走查、冻结构建、静默安装和 GitHub Release 均已完成；当前不支持视频、批量、GFPGAN 和官方人脸解析背景融合，也不能还原被马赛克/涂抹销毁的信息。
+
+**v0.11.2 修复**：显卡档位探测改为优先使用 `nvidia-smi` 并缓存，AI 换装等页面构造不再为读取显存而同步 `import torch`；首次切页显示等待光标并增加导航重入保护，避免连续点击造成排队跳转。冻结版日志、faulthandler 和未捕获异常写入 `%LOCALAPPDATA%\JingYing\logs`。新增 3 个回归测试，全量 **172 passed, 8 skipped**。
 
 **界面与效率（v0.5.0）**：六套主题（极简白/奶油杏/雾霭蓝/森屿绿/暮霞紫/静夜黑）并补齐表格/菜单样式；左侧「最近文件」菜单（最多 8 条，QSettings 记忆）；单个图片/视频/音频/文稿/GIF 拖入自动分派到对应页面，多个文件或文件夹拖入直接进入批量队列；各任务页完成后可「打开输出位置」；重复双击快捷方式只保留一个实例并唤起已有窗口。GIF 动图统一按视频处理（格式转换/快速高清/批量不再当静态图）。
 

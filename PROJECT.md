@@ -198,3 +198,31 @@
   - 发布正式 Release `https://github.com/asd0504/jingying-workbench/releases/tag/v0.11.1`。安装包资产实际上传名为 `JingYing-Workbench-0.11.1-Setup.exe`（GitHub Release 资产名会把中文文件名规范化为 `-`），中文展示标签为「净影工作台 0.11.1 Windows 安装包」；资产大小 2,003,938,437 字节，SHA256 与本地一致，HEAD 下载校验返回 200 且 `Content-Length` 一致。
   - 发布过程中因脚本文件名兼容问题产生过一个空草稿（release id `503799419`），已确认无资产后删除；正式 Release id 为 `503799914`。
   - `dist/release/latest.json` 与 `files/` 硬链接增量目录仍只在本地准备完成；尚未配置 HTTPS 静态更新源，未发布应用内增量更新。
+
+- 2026-12-30 19:35：v0.11.1 CodeFormer 复杂样本走查（源码真实模型，非冻结包 GUI）：
+  - 使用 CodeFormer 官方 `whole_imgs` 7 张公开样本（多人合影、低清老照片、眼镜、3/4 侧脸、发型边缘）与 1 张由 `04.jpg` 合成的划痕/噪点/褪色样本，共 8 组；YuNet 均检测到人脸，合计 18 张，无推理异常。产物在 `outputs/samples/codeformer/2026-12-30-complex-walkthrough/`（Git 忽略），含原图、输出、对比图、放大图、`walkthrough-metrics.json` 与 `fidelity-metrics.json`。
+  - 性能：本进程首次 4 脸推理记录约 237.7s（疑似首次 CUDA/依赖初始化、磁盘或安全软件扫描竞争，根因未确认）；同进程后续 4 脸约 0.8–1.0s、单脸约 0.2s。第二个进程首次 4 脸 f=0.1 为 7.18s，随后恢复亚秒级；不能作为独占性能基准。
+  - 画质结论：多人未观察到串脸；低清合影会产生皮肤纹理/牙齿/眼部“生成感”，f=0.1 可能改变表情、年龄和发型遮挡细节，f=0.5/0.9 身份保持更好但仍有磨皮、肤色与颈部不一致；刘海/发际线/耳饰边缘可能出现贴回边界或纹理差异。跨脸划痕和严重遮挡不属于 CodeFormer 修复能力，划痕会残留或形成黑白伪影，需额外 inpainting/手动修复；后脑勺等非人脸按设计忽略。极端侧脸、严重遮挡和真实破损老照片仍未覆盖。
+  - 建议：身份敏感场景默认保真度可评估从 0.5 上调至 0.7–0.9，并在 UI 明确“不处理划痕/遮挡/缺失区域重建”；后续若要支持划痕修复，应增加独立 inpaint 预处理或手动遮罩修复，而不是依赖 CodeFormer。
+
+- 2026-12-30 19:58：v0.11.1 正式安装到本机：
+  - 安装前经用户确认关闭正在运行的开发版 `dist\JingYing\JingYing.exe`（PID 24844）。因 C 盘仅剩约 3.4 GB，使用安装器静默参数 `/S --no-launch /D=J:\Programs\JingYing` 安装到 J 盘；安装器退出码 0，日志 `J:\dev\.cache\logs\jingying-install-v0111-local.log`。
+  - 安装目录 `J:\Programs\JingYing` 共 572 个文件、约 4.64 GB；`file_manifest.json` 为 0.11.1/569 个受管文件，无 `_internal\models`，含 CodeFormer 许可证、`_internal\tools\updater\JingYingUpdater.exe`、`_internal\tools\ffmpeg\bin\ffmpeg.exe/ffprobe.exe` 与卸载脚本。
+  - 已创建桌面和开始菜单快捷方式「净影工作台」，卸载注册表项为 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\JingYing`，DisplayVersion=0.11.1，UninstallString 指向安装目录 `uninstall.ps1`。
+  - 安装版以 `QT_QPA_PLATFORM=offscreen` 启动 20 秒存活（PID 18676，工作集约 95.2 MB），随后由校验脚本关闭；未做安装包内真实模型 GUI 点击推理。旧的「净影工作台-v0.11.1-GUI冒烟」开始菜单快捷方式仍指向源码 `dist` 目录，未删除。
+  - 2026-12-30 20:20 经用户明确选择永久删除旧安装包：删除 `dist` 下 0.7.0、0.8.0、0.8.1、0.8.2、0.9.0、0.11.0 共 6 个旧版安装包，保留 `净影工作台-0.11.1-安装包.exe`；未删除冻结目录、增量更新目录和 `payload` 构建中间产物。
+
+- 2026-12-30 21:00：v0.11.2 安装版无响应热修（构建中）：
+  - 用户反馈正式版点击「AI 换装」后页面未跳转并出现无响应。Windows 事件记录两次退出：20:31 `JingYing.exe` 异常 `0xc0000409`、异常数据 7、偏移 `0x221d5`；20:35 带 `PYTHONFAULTHANDLER` 重启进程约 45 秒退出，退出码无符号换算为 `0xE06D7363`，重定向 stdout/stderr 无 Python 堆栈。WER 模块显示崩溃前已加载 `torch_cuda.dll`、`cudnn64_9.dll`、`nvcuda.dll` 与网络套接字模块；独立 PyTorch CUDA 2048² 矩阵计算通过，排除基础 CUDA 不可用。
+  - 源码诊断模式（`python -X faulthandler -m app.main`，日志 `J:\dev\.cache\logs\jingying-source-20261230-203649.*`）未退出，但复现连续切页时长时间 `Responding=False`。冷启动分段计时：`import torch` 约 5.26s，AI 换装页构造约 6.65–6.68s（主要为同步 CUDA 探测），其他可疑页面约 0.02–1.52s；`OutfitPage` 构造会经 `outfit_defaults() → active_profile() → detect_gpu()` 在 Qt 主线程导入 torch。
+  - 代码修复：`app/runtime/device.py` 抽出 `query_nvidia_smi()`；`gpu_profile.detect_gpu()` 默认走 nvidia-smi、加锁缓存且 `active_profile()` 界面路径不再回退导入 torch，深度 torch 探测保留为 `detect_gpu_with_torch()`。`MainWindow._switch_page()` 首次构造前先显示占位页/标题并处理事件、使用等待光标，增加 `_page_switching` 重入保护，页面显示回调异常写日志而不是静默吞掉。
+  - 新增 `app/runtime/log_setup.py`：冻结版/源码版日志写入 `%LOCALAPPDATA%\JingYing\logs\jingying.log`、`fault.log`、`stdout.log`、`stderr.log`，启用 faulthandler、`sys.excepthook` 与 `threading.excepthook`；`app/main.py` 获取单实例锁后立即初始化。版本号升至 `0.11.2`，README 更新 v0.11.1 已完成事实与 v0.11.2 修复说明。
+  - 新增 `tests/test_v0112_startup_responsiveness.py` 3 例：子进程断言显卡档位和换装页构造不导入 torch、导航重入守卫、用户数据目录文件日志。相关 45 例通过；全量 `172 passed, 8 skipped in 348.55s`。
+  - 21:00–21:47 完成冻结构建和安装包：`scripts/build_windows.ps1` 与 `scripts/build_installer.ps1` 均成功；冻结目录裁剪后 569 个受管文件、4.64 GB，`dist/release/latest.json` 与安装目录清单均为 0.11.2。安装包 `dist/净影工作台-0.11.2-安装包.exe` 大小 `2,003,943,286` 字节，SHA256 `35C2D7A251FCD82F4313EB61CE781515819DD621593613423B99EBD55D97EB52`；构建日志 `J:\dev\.cache\logs\jingying-0.11.2-build-20261230-210003.log`、`jingying-0.11.2-installer-20261230-210003.log`。
+  - 21:52–22:13 静默覆盖安装到 `J:\Programs\JingYing`，安装器退出码 0；注册表 DisplayVersion=0.11.2，安装清单 569 文件，桌面快捷方式仍指向正式目录。安装日志 `J:\dev\.cache\logs\jingying-install-v0112-20261230-215202.log`。
+  - 22:14:55 启动正式版 PID 24232；30 秒后进程存活、`Responding=True`、窗口标题「净影 · 桌面工作台」、工作集约 159 MB。`%LOCALAPPDATA%\JingYing\logs\jingying.log` 写入 `version=0.11.2 frozen=True` 启动记录；`fault.log` 记录一次 `0x8001010d` 首帧 COM 异常但进程未退出。桌面自动化隔离会话未能绑定主桌面窗口，尚未自动点击「AI 换装」；冻结包内真实点击与模型推理仍需人工/GUI 会话确认（对应未完成项 #50）。
+
+- 2026-12-31 10:21：v0.11.2 安装版 GUI 验收实测与冻结包真实模型取证（仅读与点击验证，未改代码）：
+  - A1 通过：桌面自动化绑定安装版 `J:\Programs\JingYing\JingYing.exe`（PID 24236，窗口「净影 · 桌面工作台」），点击侧栏「AI 换装」立即响应并切换为「净影 · AI 换装」，页面提示换装模型未就绪（缺 13 个文件、约 1.99 GB，不自动下载）；随后连续点击「视频生成」「文生图」「模型部署」再回「AI 换装」，每次标题正确、无卡顿、进程未退出；关闭窗口正常退出。`jingying.log` 记录 `version=0.11.2 frozen=True`、`executable=J:\Programs\JingYing\JingYing.exe`；`fault.log` 仍每次启动记一条 `Windows fatal exception: code 0x8001010d`（`main.py line 106/115`）但进程存活。
+  - A2 进行：同一安装版进入「隐私打码」页（「自动人脸打码」与「OCR 敏感文字」默认勾选；模型目录 `J:\dev\.cache\tmp\models_v0111_test`，OCR 三件 ONNX 已成功下载）。640×360 合成图 `J:\dev\.cache\tmp\privacy_test.png` 预览返回「人脸 0 处，敏感文字 2 处，共 2 个遮挡区域」；再载入 1204×645 多人脸样本 `outputs\samples\codeformer\2026-12-30-complex-walkthrough\source\02.png` 返回「人脸 4 处，敏感文字 0 处，共 4 个遮挡区域」。证明冻结包内 YuNet 与 RapidOCR 的真实推理链路可用；CodeFormer、LaMa、Real-ESRGAN、SD1.5 inpaint 等其余模型在冻结包内尚未逐一点击验证。测试窗口已点击标题栏「关闭」退出，并已释放桌面控制。
+  - 未做/待确认：v0.11.2 尚未 git commit、打 tag、推送 GitHub 或发布 Release；A4 增量更新源 HTTPS 静态根 URL 待定，`dist/release/latest.json` 仅在本地；旧开始菜单快捷方式「净影工作台-v0.11.1-GUI冒烟.lnk」仍指向源码 `dist`，未删除（删除需用户确认）。

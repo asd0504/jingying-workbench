@@ -49,6 +49,9 @@ def main() -> int:
                 time.sleep(0.1)
             return 0
 
+    from app.runtime.log_setup import setup_logging
+
+    setup_logging()
     apply_saved_temp_dir()
     from PySide6.QtGui import QFont
 

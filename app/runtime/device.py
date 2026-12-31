@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -24,32 +25,49 @@ def pick_device(prefer_cuda: bool = True):
     return torch.device("cpu")
 
 
-def device_summary() -> str:
-    """给界面/日志用的一段设备说明（不导入 torch，启动更快）。"""
+def query_nvidia_smi(timeout: float = 2.0) -> dict[str, Any] | None:
+    """通过 nvidia-smi 查询首张 NVIDIA 显卡；不导入 torch，适合 UI 线程调用。"""
+    system_root = Path(os.environ.get("SystemRoot", r"C:\Windows"))
     candidates = [
-        Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "nvidia-smi.exe",
+        system_root / "System32" / "nvidia-smi.exe",
         Path(r"C:\Program Files\NVIDIA Corporation\NVSMI\nvidia-smi.exe"),
-        Path("nvidia-smi"),
     ]
+    resolved = shutil.which("nvidia-smi")
+    if resolved:
+        candidates.append(Path(resolved))
+
     for smi in candidates:
-        if smi.name == "nvidia-smi" and smi.parent != Path("."):
-            continue
-        if smi.name != "nvidia-smi" and not smi.exists():
+        if not smi.exists():
             continue
         try:
             proc = subprocess.run(
                 [str(smi), "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
-                capture_output=True, text=True, timeout=2,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            if proc.returncode == 0 and proc.stdout.strip():
-                first = proc.stdout.strip().splitlines()[0]
-                parts = [p.strip() for p in first.split(",")]
-                if len(parts) >= 2:
-                    gib = float(parts[1]) / 1024.0
-                    return f"CUDA 可用 · {parts[0]} · {gib:.1f} GB"
+            if proc.returncode != 0 or not proc.stdout.strip():
+                continue
+            first = proc.stdout.strip().splitlines()[0]
+            parts = [p.strip() for p in first.split(",")]
+            if len(parts) < 2 or not parts[0]:
+                continue
+            try:
+                vram_gb = float(parts[1]) / 1024.0
+            except (TypeError, ValueError):
+                vram_gb = 0.0
+            return {"name": parts[0], "vram_gb": vram_gb, "cuda": True, "source": "nvidia-smi"}
         except Exception:  # noqa: BLE001
             continue
+    return None
+
+
+def device_summary() -> str:
+    """给界面/日志用的一段设备说明（优先 nvidia-smi，不导入 torch，启动更快）。"""
+    info = query_nvidia_smi()
+    if info is not None:
+        return f"CUDA 可用 · {info['name']} · {info['vram_gb']:.1f} GB"
     try:
         torch = _torch()
         if torch.cuda.is_available():

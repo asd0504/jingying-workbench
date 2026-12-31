@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from pathlib import Path
@@ -9,6 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QPoint, QSettings, Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -51,6 +53,8 @@ from app.ui.worker import Worker
 
 THEME_SETTINGS_ORG = "JingYing"
 THEME_SETTINGS_APP = "JingYingWorkbench"
+
+logger = logging.getLogger(__name__)
 
 
 def get_lama_engine():
@@ -101,6 +105,7 @@ class MainWindow(QMainWindow):
         self._last_output: str | None = None
 
         self._busy = False
+        self._page_switching = False
         self._worker: Worker | None = None
         self._cancel_event: threading.Event | None = None
         self._pending_success = None
@@ -627,24 +632,46 @@ class MainWindow(QMainWindow):
         apply_theme(name)
         QSettings(THEME_SETTINGS_ORG, THEME_SETTINGS_APP).setValue("theme", name)
 
-    def _switch_page(self, index: int) -> None:
-        if index < 0 or index >= self.pages.count():
-            return
-        page = self._ensure_page(index)
-        self.pages.setCurrentIndex(index)
+    def _sync_nav_selection(self, index: int) -> None:
         for i, btn in enumerate(self.nav_buttons):
             if btn is None:
                 continue
             btn.blockSignals(True)
             btn.setChecked(i == index)
             btn.blockSignals(False)
-        self.setWindowTitle(f"净影 · {self._page_titles[index]}")
+
+    def _switch_page(self, index: int) -> None:
+        if index < 0 or index >= self.pages.count():
+            return
+        if self._page_switching:
+            return
+
+        self._page_switching = True
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
+            # 首次构造页面前先切到轻量占位页并处理一次事件，
+            # 让窗口标题/选中态和等待光标立即响应，避免用户以为点击丢失而连续点击。
+            if index not in self._page_objs:
+                self.pages.setCurrentIndex(index)
+                self._sync_nav_selection(index)
+                self.setWindowTitle(f"净影 · {self._page_titles[index]}")
+                QApplication.processEvents()
+
+            page = self._ensure_page(index)
+            self.pages.setCurrentIndex(index)
+            self._sync_nav_selection(index)
+            self.setWindowTitle(f"净影 · {self._page_titles[index]}")
+            QApplication.processEvents()
+
             hook = getattr(page, "on_page_shown", None)
             if callable(hook):
-                hook()
-        except Exception:  # noqa: BLE001
-            pass
+                try:
+                    hook()
+                except Exception:  # noqa: BLE001
+                    logger.exception("页面显示回调失败：index=%s", index)
+        finally:
+            QApplication.restoreOverrideCursor()
+            self._page_switching = False
 
     # ---------- 模式与素材 ----------
     def _sync_mode_buttons(self) -> None:

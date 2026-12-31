@@ -12,7 +12,10 @@
 from __future__ import annotations
 
 import os
+import threading
+from typing import Any
 
+from app.runtime.device import query_nvidia_smi
 from app.runtime.paths import APP, ORG, SETTINGS_KEY_MODEL_DIR  # noqa: F401
 
 ENV_PROFILE = "JINGYING_GPU_PROFILE"
@@ -169,6 +172,9 @@ LEGACY_OVERRIDES = ("low", "mid", "high")
 ALLOWED_OVERRIDES = ("auto",) + LEGACY_OVERRIDES + tuple(VRAM_ORDER)
 LEGACY_TO_VRAM = {"low": "v4", "mid": "v6", "high": "v8"}
 
+_HW_CACHE: dict[str, Any] | None = None
+_HW_LOCK = threading.Lock()
+
 
 def _saved_override() -> str:
     try:
@@ -324,18 +330,46 @@ def classify_gpu(name: str, vram_gb: float, cuda: bool = True) -> dict:
     }
 
 
-def detect_gpu() -> dict:
-    """读取当前设备的 CUDA 信息；torch 不可用时回退 CPU。"""
-    try:
-        import torch
+def detect_gpu(force: bool = False, allow_torch_fallback: bool = True) -> dict:
+    """读取当前设备信息。
 
-        if torch.cuda.is_available():
-            name = str(torch.cuda.get_device_name(0))
-            vram = float(torch.cuda.get_device_properties(0).total_memory) / (1024**3)
-            return {"name": name, "vram_gb": vram, "cuda": True}
-    except Exception:  # noqa: BLE001
-        pass
-    return {"name": "CPU", "vram_gb": 0.0, "cuda": False}
+    默认优先走 nvidia-smi 并缓存，避免在 UI 线程首次切页时同步加载 torch。
+    仅在 nvidia-smi 不可用且调用方明确允许时，才回退到 torch/CUDA 探测。
+    """
+    global _HW_CACHE
+
+    if not force and _HW_CACHE is not None:
+        return dict(_HW_CACHE)
+
+    with _HW_LOCK:
+        if not force and _HW_CACHE is not None:
+            return dict(_HW_CACHE)
+
+        info = query_nvidia_smi()
+        if info is None and allow_torch_fallback:
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    info = {
+                        "name": str(torch.cuda.get_device_name(0)),
+                        "vram_gb": float(torch.cuda.get_device_properties(0).total_memory) / (1024**3),
+                        "cuda": True,
+                        "source": "torch",
+                    }
+            except Exception:  # noqa: BLE001
+                info = None
+
+        if info is None:
+            info = {"name": "CPU", "vram_gb": 0.0, "cuda": False, "source": "fallback"}
+
+        _HW_CACHE = dict(info)
+        return dict(info)
+
+
+def detect_gpu_with_torch(force: bool = True) -> dict:
+    """供诊断导出或推理工作线程使用的深度探测；不要在页面构造时同步调用。"""
+    return detect_gpu(force=force, allow_torch_fallback=True)
 
 
 def _apply_vram_tier(info: dict, key: str, hw: dict, manual: bool = False) -> None:
@@ -365,9 +399,12 @@ def _apply_vram_tier(info: dict, key: str, hw: dict, manual: bool = False) -> No
         info["notes"] = list(info["notes"]) + [f"已手动覆盖为 {vp['label']}（{vp['range']}）。"]
 
 
-def active_profile(refresh: bool = False) -> dict:
-    """返回当前生效档位。refresh 仅用于强制丢弃缓存（当前无缓存，保留参数）。"""
-    hw = detect_gpu()
+def active_profile(refresh: bool = False, allow_torch_fallback: bool = False) -> dict:
+    """返回当前生效档位。
+
+    界面路径默认不加载 torch；refresh=True 会重新执行轻量 nvidia-smi 探测。
+    """
+    hw = detect_gpu(force=refresh, allow_torch_fallback=allow_torch_fallback)
     info = classify_gpu(hw["name"], hw["vram_gb"], hw["cuda"])
     override = _override_value()
     info["override"] = override
