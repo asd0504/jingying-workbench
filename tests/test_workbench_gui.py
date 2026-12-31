@@ -24,9 +24,9 @@ def test_workbench_navigation(qtbot) -> None:
     qtbot.addWidget(window)
     window.show()
     qtbot.wait(100)
-    assert window.nav_buttons and len(window.nav_buttons) == 15
-    assert window.pages.count() == 15
-    titles = ["去水印", "快速高清", "格式转换", "分离音视频", "AI 换装", "文稿净化", "批量处理", "小组联动", "视频生成", "文生图", "对话助手", "模型部署", "设置与模型", "API 与 MCP", "隐私打码"]
+    assert window.nav_buttons and len(window.nav_buttons) == 16
+    assert window.pages.count() == 16
+    titles = ["去水印", "快速高清", "格式转换", "分离音视频", "AI 换装", "文稿净化", "批量处理", "小组联动", "视频生成", "文生图", "对话助手", "模型部署", "设置与模型", "API 与 MCP", "隐私打码", "创意画布"]
     # 懒加载：初始只实例化去水印页，其余为占位控件
     assert window.pages.widget(1) is not None and not hasattr(window.pages.widget(1), "on_page_shown")
     for i, btn in enumerate(window.nav_buttons):
@@ -48,6 +48,7 @@ def test_workbench_navigation(qtbot) -> None:
     assert window.settings_page is window.pages.widget(12)
     assert window.api_page is window.pages.widget(13)
     assert window.privacy_page is window.pages.widget(14)
+    assert window.canvas_page is window.pages.widget(15)
     window.close()
 
 

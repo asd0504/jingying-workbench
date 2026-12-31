@@ -146,7 +146,7 @@ class MainWindow(QMainWindow):
         self._page_titles = [
             "去水印", "快速高清", "格式转换", "分离音视频", "AI 换装", "文稿净化",
             "批量处理", "小组联动", "视频生成", "文生图", "对话助手", "模型部署",
-            "设置与模型", "API 与 MCP", "隐私打码",
+            "设置与模型", "API 与 MCP", "隐私打码", "创意画布",
         ]
         nav_tips = [
             "图片 / 视频去水印",
@@ -164,10 +164,11 @@ class MainWindow(QMainWindow):
             "模型校验下载、显卡档位、GitHub 接入、缓存清理与更新",
             "接入 OpenAI 兼容 API、视频 / 文生图服务与 MCP 插件",
             "自动人脸 / 敏感文字打码：马赛克、高斯模糊、纯色遮挡（图片 / 视频）",
+            "节点式创意无限画布：输入图 → 蒙版/修复/超分/换装 → 导出，可保存工程并复用缓存",
         ]
         nav_groups = [
             ("处理工具", [0, 1, 2, 3, 4, 5, 14]),
-            ("创作", [8, 9, 10]),
+            ("创作", [8, 9, 10, 15]),
             ("效率", [6, 7]),
             ("系统", [11, 12, 13]),
         ]
@@ -515,6 +516,10 @@ class MainWindow(QMainWindow):
             from app.ui.pages.privacy_page import PrivacyPage
             return PrivacyPage(self)
 
+        def _make_canvas():
+            from app.ui.pages.canvas_page import CanvasPage
+            return CanvasPage(self)
+
         self._page_factories = {
             1: ("hd_page", _make_hd),
             2: ("convert_page", _make_convert),
@@ -530,6 +535,7 @@ class MainWindow(QMainWindow):
             12: ("settings_page", _make_settings),
             13: ("api_page", _make_api),
             14: ("privacy_page", _make_privacy),
+            15: ("canvas_page", _make_canvas),
         }
         self._page_objs: dict[int, QWidget] = {0: self.watermark_page}
         for _ in range(1, len(self._page_titles)):
@@ -610,6 +616,10 @@ class MainWindow(QMainWindow):
     @property
     def privacy_page(self):
         return self._ensure_page(14)
+
+    @property
+    def canvas_page(self):
+        return self._ensure_page(15)
 
     # ---------- 主题 ----------
     def _init_theme(self) -> None:

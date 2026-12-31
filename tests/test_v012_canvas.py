@@ -371,3 +371,343 @@ def test_delete_selected_and_save_load_scene(qtbot, tmp_path) -> None:
     scene.load_graph(g2)
     assert len(scene.node_items()) == 2 and len(scene.edge_items()) == 1
     assert scene.undo_stack.count() == 0
+
+# ---------------- M4 执行器与缓存 ----------------
+def _chain_graph() -> tuple[Graph, dict[str, Node]]:
+    g = Graph(app_version="0.12.0-test")
+    n1 = g.add_node("image_input", (0, 0))
+    n2 = g.add_node("inpaint_lama", (300, 0))
+    n3 = g.add_node("upscale", (600, 0))
+    n4 = g.add_node("export", (900, 0))
+    g.connect(n1.id, "image", n2.id, "image")
+    g.connect(n2.id, "image", n3.id, "image")
+    g.connect(n3.id, "image", n4.id, "image")
+    return g, {"in": n1, "lama": n2, "up": n3, "out": n4}
+
+
+def test_cache_key_sensitivity() -> None:
+    from app.canvas.cache import clean_params, compute_cache_key
+
+    base = compute_cache_key("inpaint_lama", {"dilate": 4, "model_key": "lama"}, {"image": "abc"}, "lama:1:2")
+    assert base == compute_cache_key("inpaint_lama", {"model_key": "lama", "dilate": 4}, {"image": "abc"}, "lama:1:2")
+    assert base != compute_cache_key("inpaint_lama", {"dilate": 8, "model_key": "lama"}, {"image": "abc"}, "lama:1:2")
+    assert base != compute_cache_key("inpaint_lama", {"dilate": 4, "model_key": "lama"}, {"image": "xyz"}, "lama:1:2")
+    assert base != compute_cache_key("inpaint_lama", {"dilate": 4, "model_key": "lama"}, {"image": "abc"}, "lama:1:3")
+    assert base != compute_cache_key("upscale", {"dilate": 4, "model_key": "lama"}, {"image": "abc"}, "lama:1:2")
+    # 临时字段不影响缓存键
+    assert clean_params({"a": 1, "error": "x", "_progress": 0.5}) == {"a": 1}
+
+
+def test_cache_store_put_get_prune(tmp_path) -> None:
+    import os
+    import time as _time
+
+    import numpy as np
+
+    from app.canvas.cache import CacheStore
+
+    store = CacheStore(tmp_path / "cache", limit_mb=10)
+    arr = np.zeros((8, 8, 3), dtype=np.uint8)
+    p1 = store.put("a" * 64, arr, node_type="inpaint_lama")
+    p2 = store.put("b" * 64, arr, node_type="upscale")
+    p3 = store.put("c" * 64, arr, node_type="upscale")
+    assert store.get("a" * 64) == p1 and store.get("missing") is None
+    assert store.info()["files"] == 3
+    # 伪造访问时间：a 最旧、c 最新
+    now = _time.time()
+    os.utime(p1, (now - 300, now - 300))
+    os.utime(p2, (now - 200, now - 200))
+    os.utime(p3, (now - 100, now - 100))
+    size = p1.stat().st_size
+    removed = store.prune(limit_bytes=size * 2 + 10)
+    assert len(removed) == 1 and removed[0] == "a" * 16
+    assert not p1.exists() and p2.exists() and p3.exists()
+    assert store.get("a" * 64) is None
+    assert store.clear() == 2 and store.info()["files"] == 0
+
+
+def test_runner_executes_and_caches(tmp_path) -> None:
+    import numpy as np
+
+    from app.canvas.runner import run_chain
+
+    g, nodes = _chain_graph()
+    calls: dict[str, int] = {"in": 0, "lama": 0, "up": 0, "out": 0}
+
+    def fake_input(node, inputs, ctx):
+        calls["in"] += 1
+        return np.full((16, 16, 3), 10, dtype=np.uint8)
+
+    def fake_lama(node, inputs, ctx):
+        calls["lama"] += 1
+        ctx.progress(50, "修复中")
+        return inputs["image"].astype(np.int32).__add__(1).astype(np.uint8)
+
+    def fake_up(node, inputs, ctx):
+        calls["up"] += 1
+        return inputs["image"].astype(np.int32).__add__(10).astype(np.uint8)
+
+    def fake_export(node, inputs, ctx):
+        calls["out"] += 1
+        return {"image": inputs["image"], "path": str(ctx.project_dir / "exports" / "fake.png")}
+
+    engines = {"image_input": fake_input, "inpaint_lama": fake_lama, "upscale": fake_up, "export": fake_export}
+    progress_log: list[tuple[int, int, str]] = []
+    res = run_chain(g, tmp_path / "proj", engines=engines, progress=lambda d, t, m: progress_log.append((d, t, m)))
+    assert res["ok"] is True and res["error"] == ""
+    assert res["order"] == [nodes["in"].id, nodes["lama"].id, nodes["up"].id, nodes["out"].id]
+    assert calls == {"in": 1, "lama": 1, "up": 1, "out": 1}
+    assert all(g.node(n.id).status == "done" for n in nodes.values())
+    assert g.node(nodes["lama"].id).cache_key and g.node(nodes["up"].id).cache_key
+    assert res["results"][nodes["out"].id].endswith("fake.png")
+    assert progress_log and progress_log[-1][0] == 100
+    assert any("缓存" in m or "完成" in m for _, _, m in progress_log)
+    # 二次执行：可缓存节点命中缓存，不再调用引擎
+    res2 = run_chain(g, tmp_path / "proj", engines=engines)
+    assert res2["ok"] is True
+    assert calls == {"in": 2, "lama": 1, "up": 1, "out": 2}
+    assert set(res2["cached"]) == {nodes["lama"].id, nodes["up"].id}
+    # 修改参数：仅该节点及下游失效重算
+    g.node(nodes["lama"].id).params["dilate"] = 8
+    res3 = run_chain(g, tmp_path / "proj", engines=engines)
+    assert res3["ok"] is True
+    assert calls == {"in": 3, "lama": 2, "up": 2, "out": 3}
+
+
+def test_runner_failure_and_cancel(tmp_path) -> None:
+    import threading
+
+    import numpy as np
+    import pytest as _pytest
+
+    from app.engines.common import CancelledError
+    from app.canvas.runner import run_chain
+
+    # 失败节点阻断下游
+    g, nodes = _chain_graph()
+    seen: list[str] = []
+
+    def fake_input(node, inputs, ctx):
+        seen.append("in")
+        return np.zeros((8, 8, 3), dtype=np.uint8)
+
+    def bad_lama(node, inputs, ctx):
+        seen.append("lama")
+        raise RuntimeError("模型文件损坏")
+
+    def fake_export(node, inputs, ctx):
+        seen.append("out")
+        return {"image": inputs.get("image")}
+
+    res = run_chain(g, tmp_path / "p1", engines={"image_input": fake_input, "inpaint_lama": bad_lama, "export": fake_export})
+    assert res["ok"] is False and res["failed_node"] == nodes["lama"].id
+    assert "模型文件损坏" in res["error"]
+    assert g.node(nodes["lama"].id).status == "failed"
+    assert "模型文件损坏" in g.node(nodes["lama"].id).params.get("error", "")
+    assert g.node(nodes["up"].id).status == "idle" and "out" not in seen and seen == ["in", "lama"]
+
+    # 取消：开始前已置位
+    g2, nodes2 = _chain_graph()
+    ev = threading.Event()
+    ev.set()
+    with _pytest.raises(CancelledError):
+        run_chain(g2, tmp_path / "p2", engines={"image_input": fake_input}, cancel_event=ev)
+    assert g2.node(nodes2["in"].id).status == "idle"
+
+    # 取消：引擎执行中途置位
+    g3, nodes3 = _chain_graph()
+    ev3 = threading.Event()
+
+    def cancel_mid(node, inputs, ctx):
+        ev3.set()
+        return np.zeros((4, 4, 3), dtype=np.uint8)
+
+    with _pytest.raises(CancelledError):
+        run_chain(g3, tmp_path / "p3", engines={"image_input": cancel_mid}, cancel_event=ev3)
+    assert g3.node(nodes3["in"].id).status == "idle"
+    assert g3.node(nodes3["lama"].id).status == "queued"
+
+
+def test_runner_rejects_invalid_chain(tmp_path) -> None:
+    from app.canvas.runner import run_chain
+
+    g = Graph()
+    g.add_node("image_input")
+    g.add_node("image_input")
+    res = run_chain(g, tmp_path / "p", engines={})
+    assert res["ok"] is False and "起始节点" in res["error"] and res["order"] == []
+
+# ---------------- M3/M5 页面、资源导入、蒙版与运行 ----------------
+def _make_page(qtbot, tmp_path):
+    from app.ui.pages.canvas_page import CanvasPage
+
+    page = CanvasPage()
+    page.canvas_base_dir = lambda: tmp_path / "canvas_base"
+    qtbot.addWidget(page)
+    page.resize(1100, 700)
+    page.show()
+    qtbot.wait(30)
+    return page
+
+
+def test_canvas_page_project_lifecycle(qtbot, tmp_path) -> None:
+    from PIL import Image
+
+    from app.canvas import io as cio
+
+    page = _make_page(qtbot, tmp_path)
+    src = tmp_path / "src.png"
+    Image.new("RGB", (40, 30), (200, 100, 50)).save(src)
+    n1 = page.add_node("image_input", (0, 0))
+    n2 = page.add_node("export", (420, 0))
+    assert n1 is not None and n2 is not None
+    page.assign_asset(n1.id, "asset_id", src)
+    assert page.project_dir is not None and page.project_dir.exists()
+    aid = page.scene.graph.node(n1.id).params["asset_id"]
+    asset = page.scene.graph.asset(aid)
+    assert (page.project_dir / asset.rel_path).is_file()
+    edge = page.scene.request_edge(n1.id, "image", n2.id, "image")
+    assert edge is not None
+    saved = page.save_project()
+    assert saved is not None and (saved / cio.PROJECT_FILENAME).is_file()
+    assert not page.is_dirty()
+    saved_nodes = len(page.scene.graph.nodes)
+    page.new_project(force=True)
+    assert not page.scene.graph.nodes and page.project_dir is None
+    assert page.open_project(saved, ask_restore=False) is True
+    assert len(page.scene.graph.nodes) == saved_nodes
+    assert len(page.scene.graph.edges) == 1
+    assert page.scene.node_item(n1.id) is not None
+    # 属性面板：选中节点后生成参数控件与缩略图
+    page.scene.clearSelection()
+    page.scene.node_item(n1.id).setSelected(True)
+    qtbot.wait(20)
+    assert page._selected_node_id == n1.id
+    assert page.thumb_label.pixmap() is not None and not page.thumb_label.pixmap().isNull()
+    page.scene.clearSelection()
+    page.scene.node_item(n2.id).setSelected(True)
+    qtbot.wait(20)
+    assert page._selected_node_id == n2.id
+
+
+def test_canvas_page_run_with_fake_engines(qtbot, tmp_path) -> None:
+    from PIL import Image
+    import numpy as np
+
+    page = _make_page(qtbot, tmp_path)
+    src = tmp_path / "run_src.png"
+    Image.new("RGB", (24, 20), (30, 60, 90)).save(src)
+    n1 = page.add_node("image_input", (0, 0))
+    n2 = page.add_node("inpaint_lama", (360, 0))
+    n3 = page.add_node("export", (720, 0))
+    page.assign_asset(n1.id, "asset_id", src)
+    assert page.scene.request_edge(n1.id, "image", n2.id, "image") is not None
+    assert page.scene.request_edge(n2.id, "image", n3.id, "image") is not None
+    calls = {"lama": 0}
+
+    def fake_lama(node, inputs, ctx):
+        calls["lama"] += 1
+        img = inputs["image"].astype(np.int32) + 5
+        return img.astype(np.uint8)
+
+    page._engine_overrides = {"inpaint_lama": fake_lama}
+    page.run_pipeline()
+    qtbot.waitUntil(lambda: not page._busy and page._worker is None, timeout=15000)
+    assert page.scene.graph.node(n2.id).status == "done"
+    assert page.scene.graph.node(n3.id).status == "done"
+    out_file = page.project_dir / "exports" / "output.png"
+    assert out_file.is_file()
+    assert "运行完成" in page.status_label.text()
+    assert str(out_file) in page.export_label.text()
+    # 二次运行命中缓存
+    page.run_pipeline()
+    qtbot.waitUntil(lambda: not page._busy and page._worker is None, timeout=15000)
+    assert calls["lama"] == 1
+    assert "缓存命中 1" in page.status_label.text()
+
+
+def test_mask_edit_dialog_and_writeback(qtbot, tmp_path) -> None:
+    from PIL import Image
+    import numpy as np
+
+    from app.ui.graph.mask_dialog import MaskEditDialog
+
+    # 对话框：无底图不可确认；有底图可涂抹
+    dlg_empty = MaskEditDialog(None)
+    assert not dlg_empty.ok_btn.isEnabled()
+    rgb = np.zeros((64, 64, 3), dtype=np.uint8)
+    dlg = MaskEditDialog(rgb)
+    qtbot.addWidget(dlg)
+    assert dlg.ok_btn.isEnabled() and not dlg.has_mask()
+    dlg.canvas.mask[8:24, 8:24] = 255
+    assert dlg.has_mask() and dlg.mask().shape[:2] == (64, 64)
+    dlg.close()
+
+    # 写回蒙版并跑通 输入图 → 蒙版编辑 → 去水印(假引擎) → 导出(假引擎)
+    page = _make_page(qtbot, tmp_path)
+    src = tmp_path / "mask_src.png"
+    Image.new("RGB", (32, 32), (120, 130, 140)).save(src)
+    n1 = page.add_node("image_input", (0, 0))
+    n2 = page.add_node("mask_edit", (320, 0))
+    n3 = page.add_node("inpaint_lama", (640, 0))
+    n4 = page.add_node("export", (960, 0))
+    page.assign_asset(n1.id, "asset_id", src)
+    page.scene.request_edge(n1.id, "image", n2.id, "image")
+    page.scene.request_edge(n2.id, "image", n3.id, "image")
+    page.scene.request_edge(n2.id, "mask", n3.id, "mask")
+    page.scene.request_edge(n3.id, "image", n4.id, "image")
+    mask = np.zeros((32, 32), dtype=np.uint8)
+    mask[4:12, 6:16] = 255
+    asset = page.assign_mask_array(n2.id, mask)
+    assert page.scene.graph.node(n2.id).params["mask_asset_id"] == asset.id
+    assert (page.project_dir / asset.rel_path).is_file()
+    assert page.scene.graph.node(n3.id).status == "stale"
+    seen = {}
+
+    def fake_lama(node, inputs, ctx):
+        seen["mask"] = inputs.get("mask")
+        seen["image"] = inputs.get("image")
+        return inputs["image"]
+
+    def fake_export(node, inputs, ctx):
+        return {"image": inputs.get("image"), "path": str(ctx.project_dir / "exports" / "m.png")}
+
+    page._engine_overrides = {"inpaint_lama": fake_lama, "export": fake_export}
+    page.run_pipeline()
+    qtbot.waitUntil(lambda: not page._busy and page._worker is None, timeout=15000)
+    assert "mask" in seen and seen["mask"] is not None and seen["mask"].any()
+    assert seen["mask"][6, 10] > 0 and seen["image"].shape == (32, 32, 3)
+    assert page.scene.graph.node(n2.id).status == "done"
+    assert "运行完成" in page.status_label.text()
+
+def test_canvas_autosave_and_cache_limit_setting(qtbot, tmp_path) -> None:
+    from PIL import Image
+
+    from app.canvas import io as cio
+    from app.ui.pages.canvas_page import SETTINGS_KEY_CACHE_MB
+
+    page = _make_page(qtbot, tmp_path)
+    orig = page.cache_limit_mb()
+    try:
+        page.cache_limit_spin.setValue(128)
+        assert page.cache_limit_mb() == 128
+        assert int(page.settings.value(SETTINGS_KEY_CACHE_MB, 0)) == 128
+    finally:
+        page.cache_limit_spin.setValue(orig)
+    # 自动保存：工程保存后改动参数 → _do_autosave 写出较新的恢复文件
+    src = tmp_path / "a.png"
+    Image.new("RGB", (16, 16), (1, 2, 3)).save(src)
+    n1 = page.add_node("image_input", (0, 0))
+    page.assign_asset(n1.id, "asset_id", src)
+    note = page.add_node("text_note", (300, 0))
+    page.save_project()
+    assert cio.autosave_info(page.project_dir) is None or not cio.autosave_info(page.project_dir)["newer_than_main"]
+    page.scene.set_param(note.id, "text", "自动保存内容")
+    page._do_autosave()
+    info = cio.autosave_info(page.project_dir)
+    assert info is not None and info["newer_than_main"] is True
+    g = cio.load_autosave(page.project_dir)
+    assert g.node(note.id).params["text"] == "自动保存内容"
+    # 清理缓存按钮
+    page.clear_cache()
+    assert "清理画布缓存" in page.status_label.text()

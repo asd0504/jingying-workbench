@@ -257,7 +257,7 @@ def test_gui_group_page_lan_flow(qtbot, tmp_path: Path, sample_image) -> None:
     qtbot.addWidget(window)
     window.show()
     qtbot.wait(100)
-    assert window.pages.count() == 15
+    assert window.pages.count() == 16
     gp = window.group_page
     assert gp is window.pages.widget(7)
 
