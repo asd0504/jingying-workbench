@@ -34,6 +34,12 @@ def _isolate_chat_data(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_shortcut_settings(monkeypatch, tmp_path):
+    """快捷键配置隔离到临时 ini，避免测试改键/开关写入用户真实 QSettings。"""
+    monkeypatch.setenv("JINGYING_SHORTCUT_SETTINGS", str(tmp_path / "shortcuts.ini"))
+
+
+@pytest.fixture(autouse=True)
 def _simulate_license_ack(monkeypatch):
     """历史下载用例默认已确认模型许可证；安全审查专项用例不受此 fixture 影响（只测纯函数/UI）。"""
     import app.engines.model_security as ms

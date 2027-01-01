@@ -498,10 +498,7 @@ class ChatPage(BaseTaskPage):
 
     # ---------------- 辅助 ----------------
     def eventFilter(self, obj, event):  # noqa: N802
-        if obj is self.input_edit and event.type() == event.Type.KeyPress:
-            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and (event.modifiers() & Qt.KeyboardModifier.ControlModifier):
-                self._on_send()
-                return True
+        # v0.16.0：发送快捷键改由主窗口 ShortcutManager 统一处理（可自定义、可关闭）
         return super().eventFilter(obj, event)
 
     def _apply_provider(self, provider: str, preserve: bool = False) -> None:

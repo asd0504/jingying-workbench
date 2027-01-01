@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QSettings, Qt, Signal
-from PySide6.QtGui import QDragEnterEvent, QDropEvent
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -48,11 +48,57 @@ from app.ui.canvas import ImageCanvas
 from app.ui.pages.shared import open_in_explorer
 from app.ui.model_dialog import ensure_model_ready
 from app.ui.recent import add_recent, clear_recent, recent_files
+from app.ui.shortcuts import (
+    GLOBAL_SCOPE,
+    ShortcutManager,
+    pretty_key,
+    sequence_for_key,
+    shortcut_allowed_in_focus,
+)
 from app.ui.theme import DEFAULT_THEME, THEME_NAMES, THEMES, apply_theme
 from app.ui.worker import Worker
 
 THEME_SETTINGS_ORG = "JingYing"
 THEME_SETTINGS_APP = "JingYingWorkbench"
+
+# 侧栏分组的实际显示顺序（用于 Ctrl+Tab / Alt+1..9 的页面跳转）
+NAV_ORDER = [0, 1, 2, 3, 4, 5, 14, 8, 9, 10, 15, 6, 7, 11, 12, 13]
+
+# 按钮 -> 快捷键 id 映射：用于把当前生效的快捷键追加到 tooltip（支持改键后自动刷新）
+SHORTCUT_TOOLTIP_MAP: dict[int, dict[str, str]] = {
+    0: {
+        "open_btn": "global.open",
+        "preview_btn": "wm.preview",
+        "export_btn": "wm.export",
+        "undo_btn": "wm.undo",
+        "clear_btn": "wm.clear",
+        "compare_btn": "wm.compare",
+        "tool_rect_btn": "wm.tool_rect",
+        "tool_brush_btn": "wm.tool_brush",
+        "tool_eraser_btn": "wm.tool_eraser",
+    },
+    1: {"open_btn": "global.open", "hd_btn": "hd.start"},
+    2: {"open_btn": "global.open", "convert_btn": "convert.start"},
+    3: {"open_btn": "global.open", "run_btn": "av.start"},
+    4: {"open_btn": "global.open", "preview_btn": "outfit.preview"},
+    5: {"open_btn": "global.open", "preview_btn": "doc.preview", "export_btn": "doc.export"},
+    6: {"add_files_btn": "global.open", "start_btn": "batch.start", "save_project_btn": "batch.save"},
+    8: {"generate_btn": "video.generate"},
+    9: {"generate_btn": "text2img.generate"},
+    10: {
+        "new_session_btn": "chat.new",
+        "export_session_btn": "chat.export",
+        "send_btn": "chat.send",
+    },
+    14: {"open_btn": "global.open", "preview_btn": "privacy.preview"},
+    15: {
+        "new_btn": "canvas.new",
+        "open_btn": "global.open",
+        "save_btn": "canvas.save",
+        "run_btn": "canvas.run",
+        "fit_btn": "canvas.fit",
+    },
+}
 
 logger = logging.getLogger(__name__)
 
@@ -109,8 +155,12 @@ class MainWindow(QMainWindow):
         self._worker: Worker | None = None
         self._cancel_event: threading.Event | None = None
         self._pending_success = None
+        self._shortcut_widgets: dict[str, QShortcut] = {}
+        self._shortcut_dialog = None
+        self.shortcut_manager = ShortcutManager(self)
 
         self._build_ui()
+        self._init_shortcuts()
         self._init_theme()
         self._sync_mode_buttons()
         self._refresh_actions()
@@ -558,7 +608,245 @@ class MainWindow(QMainWindow):
         except Exception:  # noqa: BLE001
             pass
         self._page_objs[index] = page
+        self._apply_shortcut_tooltips(index, page)
         return page
+
+    # ---------- 快捷键（v0.16.0，可自定义） ----------
+    def _init_shortcuts(self) -> None:
+        self.shortcut_manager.changed.connect(self._refresh_shortcuts)
+        for spec in self.shortcut_manager.specs:
+            sc = QShortcut(self)
+            sc.setContext(Qt.ShortcutContext.WindowShortcut)
+            sc.activated.connect(lambda sid=spec.id: self._trigger_shortcut(sid))
+            self._shortcut_widgets[spec.id] = sc
+        self._refresh_shortcuts()
+
+    def _refresh_shortcuts(self) -> None:
+        enabled = self.shortcut_manager.enabled
+        idx = self.pages.currentIndex()
+        current_title = self._page_titles[idx] if 0 <= idx < len(self._page_titles) else ""
+        # 仅激活「全局 + 当前页」的快捷键：不同页面可复用同一按键（如 Ctrl+Enter /
+        # Ctrl+S），避免同窗口多个 QShortcut 绑定相同按键导致 Qt 判为歧义而全部失效。
+        for sid, sc in self._shortcut_widgets.items():
+            spec = self.shortcut_manager.spec(sid)
+            active = enabled and (spec.scope == GLOBAL_SCOPE or spec.scope == current_title)
+            if active:
+                sc.setKey(sequence_for_key(self.shortcut_manager.binding(sid)))
+            else:
+                sc.setKey(QKeySequence())
+            sc.setEnabled(active)
+        for idx, page in list(self._page_objs.items()):
+            self._apply_shortcut_tooltips(idx, page)
+
+    def _apply_shortcut_tooltips(self, index: int, page=None) -> None:
+        mapping = SHORTCUT_TOOLTIP_MAP.get(index)
+        if index == 0:
+            # 去水印页控件（打开 / 预览 / 导出 / 工具按钮）定义在 MainWindow 上
+            page = self
+        elif page is None:
+            page = self._page_objs.get(index)
+        if page is None:
+            return
+        if mapping:
+            for attr, sid in mapping.items():
+                widget = getattr(page, attr, None)
+                if widget is None or not hasattr(widget, "setToolTip"):
+                    continue
+                base = widget.property("_shortcut_base_tip")
+                if base is None:
+                    base = widget.toolTip() or ""
+                    widget.setProperty("_shortcut_base_tip", base)
+                if self.shortcut_manager.enabled:
+                    key_text = pretty_key(self.shortcut_manager.binding(sid))
+                    suffix = f"（快捷键：{key_text}）" if base else f"快捷键：{key_text}"
+                    widget.setToolTip(f"{base}{suffix}" if base else suffix)
+                else:
+                    widget.setToolTip(base)
+        if index == 10 and hasattr(page, "input_edit"):
+            try:
+                page.input_edit.setPlaceholderText(
+                    f"输入消息，{pretty_key(self.shortcut_manager.binding('chat.send'))} 发送…"
+                )
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _trigger_shortcut(self, shortcut_id: str) -> None:
+        if not self.shortcut_manager.enabled:
+            return
+        if shortcut_id not in self._shortcut_widgets:
+            return
+        spec = self.shortcut_manager.spec(shortcut_id)
+        if spec.scope != GLOBAL_SCOPE:
+            idx = self.pages.currentIndex()
+            if idx < 0 or idx >= len(self._page_titles) or self._page_titles[idx] != spec.scope:
+                return
+        key_text = self.shortcut_manager.binding(shortcut_id)
+        if not shortcut_allowed_in_focus(key_text, QApplication.focusWidget()):
+            return
+        try:
+            self._run_shortcut_action(shortcut_id)
+        except Exception:  # noqa: BLE001
+            logger.exception("快捷键执行失败：%s", shortcut_id)
+
+    def _shortcut_open(self) -> None:
+        idx = self.pages.currentIndex()
+        page = self._page_objs.get(idx)
+        if page is not None and not getattr(page, "_busy", False):
+            handler = {
+                0: lambda p: self._open_dialog(),
+                1: lambda p: p._pick_file(),
+                2: lambda p: p._pick_file(),
+                3: lambda p: p._pick_file(),
+                4: lambda p: p._pick_file(),
+                5: lambda p: p._pick_file(),
+                6: lambda p: p._pick_files(),
+                14: lambda p: p._pick_file(),
+                15: lambda p: p._on_open_clicked(),
+            }.get(idx)
+            if handler is not None:
+                handler(page)
+                return
+        if self._busy:
+            return
+        if self.pages.currentIndex() != 0:
+            self._switch_page(0)
+        self._open_dialog()
+
+    def _shortcut_wm_tool(self, tool: str) -> None:
+        if self._busy:
+            return
+        buttons = {
+            "rect": self.tool_rect_btn,
+            "brush": self.tool_brush_btn,
+            "eraser": self.tool_eraser_btn,
+        }
+        btn = buttons.get(tool)
+        if btn is None or not btn.isEnabled():
+            return
+        btn.setChecked(True)
+        self.canvas.set_tool(tool)
+
+    def _call_page_shortcut(self, index: int, button_attr: str | None, callback) -> None:
+        page = self._ensure_page(index)
+        if getattr(page, "_busy", False):
+            return
+        if button_attr:
+            btn = getattr(page, button_attr, None)
+            if btn is not None and hasattr(btn, "isEnabled") and not btn.isEnabled():
+                return
+        callback(page)
+
+    def _run_shortcut_action(self, shortcut_id: str) -> None:
+        if shortcut_id == "global.help":
+            self._open_shortcuts_dialog()
+        elif shortcut_id == "global.settings":
+            idx = self._nav_index_by_title.get("设置与模型")
+            if idx is not None:
+                self._switch_page(idx)
+        elif shortcut_id in ("global.next_page", "global.prev_page"):
+            if self._busy:
+                return
+            cur = self.pages.currentIndex()
+            pos = NAV_ORDER.index(cur) if cur in NAV_ORDER else 0
+            step = 1 if shortcut_id == "global.next_page" else -1
+            self._switch_page(NAV_ORDER[(pos + step) % len(NAV_ORDER)])
+        elif shortcut_id.startswith("global.page_"):
+            if self._busy:
+                return
+            try:
+                n = int(shortcut_id.rsplit("_", 1)[1])
+            except ValueError:
+                return
+            if 1 <= n <= 9 and n <= len(NAV_ORDER):
+                self._switch_page(NAV_ORDER[n - 1])
+        elif shortcut_id == "global.open":
+            self._shortcut_open()
+        # ---------------- 去水印 ----------------
+        elif shortcut_id == "wm.preview":
+            self._on_preview()
+        elif shortcut_id == "wm.export":
+            self._on_export()
+        elif shortcut_id == "wm.undo":
+            if not self._busy and self.undo_btn.isEnabled():
+                self.canvas.undo()
+        elif shortcut_id == "wm.clear":
+            if not self._busy and self.clear_btn.isEnabled():
+                self.canvas.clear_annotations()
+        elif shortcut_id == "wm.tool_rect":
+            self._shortcut_wm_tool("rect")
+        elif shortcut_id == "wm.tool_brush":
+            self._shortcut_wm_tool("brush")
+        elif shortcut_id == "wm.tool_eraser":
+            self._shortcut_wm_tool("eraser")
+        elif shortcut_id == "wm.compare":
+            if not self._busy and self.compare_btn.isEnabled():
+                self._on_open_compare()
+        # ---------------- 各任务页主操作 ----------------
+        elif shortcut_id == "hd.start":
+            self._call_page_shortcut(1, "hd_btn", lambda p: p._on_run())
+        elif shortcut_id == "convert.start":
+            self._call_page_shortcut(2, "convert_btn", lambda p: p._on_convert())
+        elif shortcut_id == "av.start":
+            self._call_page_shortcut(3, "run_btn", lambda p: p._on_run())
+        elif shortcut_id == "outfit.preview":
+            self._call_page_shortcut(4, "preview_btn", lambda p: p._on_preview())
+        elif shortcut_id == "doc.preview":
+            self._call_page_shortcut(5, "preview_btn", lambda p: p._on_preview())
+        elif shortcut_id == "doc.export":
+            self._call_page_shortcut(5, "export_btn", lambda p: p._on_export())
+        elif shortcut_id == "batch.start":
+            self._call_page_shortcut(6, "start_btn", lambda p: p._start_batch())
+        elif shortcut_id == "batch.save":
+            self._call_page_shortcut(6, "save_project_btn", lambda p: p._on_save_project())
+        elif shortcut_id == "privacy.preview":
+            self._call_page_shortcut(14, "preview_btn", lambda p: p._on_preview())
+        elif shortcut_id == "video.generate":
+            self._call_page_shortcut(8, "generate_btn", lambda p: p._on_generate())
+        elif shortcut_id == "text2img.generate":
+            self._call_page_shortcut(9, "generate_btn", lambda p: p._on_generate())
+        # ---------------- 对话助手 ----------------
+        elif shortcut_id == "chat.send":
+            self._call_page_shortcut(10, "send_btn", lambda p: p._on_send())
+        elif shortcut_id == "chat.new":
+            self._call_page_shortcut(10, "new_session_btn", lambda p: p._on_new_session())
+        elif shortcut_id == "chat.export":
+            self._call_page_shortcut(10, "export_session_btn", lambda p: p._on_export_session())
+        # ---------------- 创意画布 ----------------
+        elif shortcut_id == "canvas.new":
+            self._call_page_shortcut(15, "new_btn", lambda p: p._on_new_clicked())
+        elif shortcut_id == "canvas.save":
+            self._call_page_shortcut(15, "save_btn", lambda p: p.save_project())
+        elif shortcut_id == "canvas.run":
+            self._call_page_shortcut(15, "run_btn", lambda p: p.run_pipeline())
+        elif shortcut_id == "canvas.undo":
+            self._call_page_shortcut(15, None, lambda p: p.scene.undo_stack.undo())
+        elif shortcut_id == "canvas.redo":
+            self._call_page_shortcut(15, None, lambda p: p.scene.undo_stack.redo())
+        elif shortcut_id == "canvas.fit":
+            self._call_page_shortcut(15, "fit_btn", lambda p: p.view.fit_nodes())
+
+    def _open_shortcuts_dialog(self) -> None:
+        dlg = self._shortcut_dialog
+        if dlg is not None:
+            try:
+                if dlg.isVisible():
+                    dlg.raise_()
+                    dlg.activateWindow()
+                    return
+            except RuntimeError:
+                self._shortcut_dialog = None
+        from app.ui.shortcut_dialog import ShortcutDialog
+
+        dlg = ShortcutDialog(self.shortcut_manager, self)
+        dlg.finished.connect(lambda _r=0, d=dlg: self._clear_shortcut_dialog(d))
+        self._shortcut_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    def _clear_shortcut_dialog(self, dialog) -> None:
+        if self._shortcut_dialog is dialog:
+            self._shortcut_dialog = None
 
     # 延迟实例化页面属性：外部访问 window.hd_page 等也会按需创建
     @property
@@ -680,6 +968,7 @@ class MainWindow(QMainWindow):
             self._sync_nav_selection(index)
             self.setWindowTitle(f"净影 · {self._page_titles[index]}")
             QApplication.processEvents()
+            self._refresh_shortcuts()
 
             hook = getattr(page, "on_page_shown", None)
             if callable(hook):

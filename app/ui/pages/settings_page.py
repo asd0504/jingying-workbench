@@ -139,6 +139,7 @@ class SettingsPage(BaseTaskPage):
         self._action_buttons: list[QPushButton] = []
         self._update_result: dict | None = None
         self._build_ui()
+        self._init_shortcut_controls()
         self.refresh_model_status(deep=False)
         self._refresh_profile_section()
         self._refresh_outfit_selector()
@@ -146,6 +147,66 @@ class SettingsPage(BaseTaskPage):
         self._refresh_github_state()
         if getattr(sys, "frozen", False):
             QTimer.singleShot(2500, self.maybe_auto_check)
+
+    # ---------------- 快捷键（v0.16.0） ----------------
+    def _shortcut_manager(self):
+        win = self.window()
+        return getattr(win, "shortcut_manager", None)
+
+    def _init_shortcut_controls(self) -> None:
+        mgr = self._shortcut_manager()
+        if mgr is not None:
+            try:
+                mgr.changed.connect(self._sync_shortcut_controls)
+            except Exception:  # noqa: BLE001
+                pass
+        self._sync_shortcut_controls()
+
+    def _sync_shortcut_controls(self) -> None:
+        mgr = self._shortcut_manager()
+        enabled = True if mgr is None else bool(mgr.enabled)
+        self.shortcuts_enabled_check.blockSignals(True)
+        self.shortcuts_enabled_check.setChecked(enabled)
+        self.shortcuts_enabled_check.blockSignals(False)
+        self.shortcuts_manage_btn.setEnabled(mgr is not None)
+        self.shortcuts_hint.setText(
+            "按 F1 可随时打开「快捷键一览」。默认已为全局与各页主操作绑定快捷键；"
+            "支持按动作改键、冲突检测与恢复默认。单键（R / B / E）在输入框聚焦时不会抢字。"
+            + ("" if enabled else " 当前快捷键已关闭，按钮与页面功能不受影响。")
+        )
+
+    def _on_shortcuts_toggled(self, checked: bool) -> None:
+        mgr = self._shortcut_manager()
+        if mgr is not None:
+            mgr.set_enabled(bool(checked))
+
+    def _on_open_shortcuts(self) -> None:
+        mgr = self._shortcut_manager()
+        if mgr is None:
+            return
+        win = self.window()
+        if hasattr(win, "_open_shortcuts_dialog"):
+            win._open_shortcuts_dialog()
+            return
+        from app.ui.shortcut_dialog import ShortcutDialog
+
+        dlg = getattr(self, "_shortcut_dialog", None)
+        if dlg is not None:
+            try:
+                if dlg.isVisible():
+                    dlg.raise_()
+                    dlg.activateWindow()
+                    return
+            except RuntimeError:
+                self._shortcut_dialog = None
+        dlg = ShortcutDialog(mgr, self)
+        self._shortcut_dialog = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    def on_page_shown(self) -> None:
+        self._sync_shortcut_controls()
 
     # ---------------- UI ----------------
     def _build_ui(self) -> None:
@@ -218,6 +279,27 @@ class SettingsPage(BaseTaskPage):
         self.outfit_hint.setObjectName("hintLabel")
         self.outfit_hint.setWordWrap(True)
         left.body.addWidget(self.outfit_hint)
+        left.body.addWidget(self._divider())
+
+        # 快捷键（v0.16.0）
+        left.body.addWidget(section_label("快捷键"))
+        self.shortcuts_enabled_check = QCheckBox("启用全局与页面快捷键")
+        self.shortcuts_enabled_check.setToolTip("关闭后所有快捷键暂不生效（F1 一览、页面跳转与各页主操作快捷键均暂停），按钮与页面功能不受影响")
+        self.shortcuts_enabled_check.setChecked(True)
+        self.shortcuts_enabled_check.toggled.connect(self._on_shortcuts_toggled)
+        left.body.addWidget(self.shortcuts_enabled_check)
+        shortcut_row = QHBoxLayout()
+        shortcut_row.setSpacing(8)
+        self.shortcuts_manage_btn = QPushButton("快捷键一览 / 自定义…")
+        self.shortcuts_manage_btn.setToolTip("查看全部快捷键，选中动作后可修改按键（含冲突检测）并恢复默认")
+        self.shortcuts_manage_btn.clicked.connect(self._on_open_shortcuts)
+        shortcut_row.addWidget(self.shortcuts_manage_btn)
+        shortcut_row.addStretch(1)
+        left.body.addLayout(shortcut_row)
+        self.shortcuts_hint = QLabel("")
+        self.shortcuts_hint.setObjectName("hintLabel")
+        self.shortcuts_hint.setWordWrap(True)
+        left.body.addWidget(self.shortcuts_hint)
         left.body.addWidget(self._divider())
 
         # 模型权重

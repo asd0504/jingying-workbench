@@ -875,3 +875,22 @@ tests/test_v060.py             v0.6.0 新增 5 例测试
 - **对话框 `app/ui/chat_memory_dialog.py`**：`MemoryDialog` 列表勾选启停、类别下拉 + 内容输入新增、删除选中、清空全部（二次确认）、关闭；数据全部来自 `chat_memory`。
 - **测试**：`tests/test_v015_chat_memory.py` 16 例（会话 CRUD/导出/清空、设置钳制、记忆 CRUD/去重/启停/分组截断、摘要范围与触发、摘要提示与容错解析、`summarize_session`、上下文注入与关闭、提取解析与去重、界面恢复会话/会话操作/记住设定与记忆管理/确认写入/发送注入与自动摘要/6 条消息自动提取）；`tests/conftest.py` 新增 `JINGYING_CHAT_DIR` 自动隔离夹具。
 
+
+## 28. 快捷键系统：可配置键位、作用域冲突检测与按键捕获（v0.16.0，2027-01-01）
+
+- **注册表/管理器 `app/ui/shortcuts.py`**：
+  - `ShortcutSpec(id, scope, label, default_key, description)`，`SHORTCUT_SPECS` 共 42 条：全局（F1 一览、Ctrl+, 设置与模型、Ctrl+Tab / Ctrl+Shift+Tab 切页、Ctrl+O 智能打开、Alt+1…9 直达侧栏前 9 页）、去水印（Ctrl+Enter 预览、Ctrl+S 导出、Ctrl+Z 撤销选区、Ctrl+Shift+X 清空选区、R 矩形 / B 画笔 / E 橡皮擦、Ctrl+Shift+C 前后对比）、快速高清/格式转换/分离音视频/AI 换装/隐私打码（Ctrl+O 打开、Ctrl+Enter 开始主操作）、文稿净化（Ctrl+Enter 预览、Ctrl+S 导出）、批量处理（Ctrl+Enter 开始、Ctrl+S 保存工程）、视频生成/文生图（Ctrl+Enter 生成）、对话助手（Ctrl+Enter 发送、Ctrl+N 新建会话、Ctrl+Shift+E 导出当前会话）、创意画布（Ctrl+N 新建、Ctrl+O 打开、Ctrl+S 保存、Ctrl+Enter 运行、Ctrl+Z 撤销、Ctrl+Y 重做、Ctrl+0 适应视图）。
+  - `normalize_key`/`pretty_key`/`sequence_for_key`：用 `QKeySequence.PortableText` 规范化（Enter 统一为 `Return`，显示仍为 `Enter`）；`scopes_overlap(a, b)`：同页或任一为「全局」即视为作用域重叠，不同类型页面可共享同一按键（如各页 Ctrl+Enter / Ctrl+S）。
+  - `ShortcutManager(settings=None, specs=SHORTCUT_SPECS)`：`binding(id)` 返回生效键位（默认或覆盖），`set_binding(id, key)` 校验合法性与作用域重叠冲突（抛 `InvalidShortcutError` / `ShortcutConflictError`），`reset(id)` / `reset_all()` / `clear_binding(id)`（清空键位），`set_enabled(bool)`，`enabled`；覆盖键位存 `shortcuts/bindings`（ini 中列表），总开关存 `shortcuts/enabled`；`settings_path` 可用 `JINGYING_SHORTCUT_SETTINGS` 覆盖；`_load` 逐项采纳覆盖，若与已生效的重叠动作冲突则放弃覆盖并回退默认键位，保证脏配置不会使快捷键失效。
+  - 焦点规则：`is_editing_widget(widget)` 识别 QLineEdit/QTextEdit/QPlainTextEdit/QSpinBox/QComboBox 可编辑等输入控件；`shortcut_allowed_in_focus(key, focus_widget)` 在输入控件聚焦时仅放行带 Ctrl/Alt/Meta 的修饰组合及 F1–F12 功能键（Ctrl+Enter、F1、Ctrl+O、Alt+数字等仍生效），单键 R/B/E 不抢字，且系统文本编辑键（Ctrl+Z/Y/X/C/V/A、方向/Home/End 等）交给输入控件；非输入控件聚焦时全部放行。
+- **主窗口分发 `app/ui/main_window.py`**：
+  - `NAV_ORDER = [0,1,2,3,4,5,14,8,9,10,15,6,7,11,12,13]` 定义侧栏顺序（Alt+数字与 Ctrl+Tab 以此为准）；`SHORTCUT_TOOLTIP_MAP` 将快捷键映射到按钮/控件并缓存原始 tooltip（`_shortcut_base_tip`），每次改键/切页调用 `_apply_shortcut_tooltips` 追加快捷键后缀（去水印页控件挂在 MainWindow 上，索引 0 使用 `self` 取控件）。
+  - `_init_shortcuts()` 为每条 spec 创建 `QShortcut(QKeySequence(), self)`，连接 `activated` 到 `_trigger_shortcut(sid)`；`_trigger_shortcut` 依次检查：总开关、当前页是否该 spec 的作用域（全局或匹配当前页标题）、焦点规则 `shortcut_allowed_in_focus`，再调用 `_run_shortcut_action`。
+  - `_refresh_shortcuts()` **只激活「全局 + 当前页」的 QShortcut**（其余 setKey 为空并禁用）：避免同一窗口多个 QShortcut 绑定相同键（Ctrl+Enter / Ctrl+S / Ctrl+Z / Ctrl+N）时 Qt 判为 ambiguous 导致全部不触发；在 `_switch_page` 完成页面切换后与改键/开关变更后调用。`_ensure_page` 创建懒加载页面后调用 `_apply_shortcut_tooltips`。
+  - `_run_shortcut_action` 映射：全局切页/打开/F1/设置；去水印调用现有按钮与画布方法（`_shortcut_wm_tool` 同步按钮选中与 `canvas.set_tool`）；其他页通过 `_call_page_shortcut(index, attr, fn)` 在按钮存在且可用（且页面不忙）时调用页面的打开/开始/导出/保存/生成/发送/新建/关闭等实际操作；创意画布撤销/重做/保存/运行/适应视图经 `canvas_page` 调用 `view`/页面方法，`GraphView` 中原本硬编码的 Ctrl+S / Ctrl+Enter / Ctrl+Z / Ctrl+Y / Ctrl+0 分支已移除（仅保留 Esc / 空格 / Delete / Backspace 本地操作）。
+  - 对话助手 `eventFilter` 中硬编码的 Ctrl+Enter 发送逻辑已移除，统一交给管理器（输入框聚焦时修饰组合被焦点规则放行），并随改键刷新输入框占位文案。
+- **快捷键一览/改键对话框 `app/ui/shortcut_dialog.py`**：
+  - `ShortcutDialog`（非模态，父窗口持有引用、关闭后置空）：表格列「分组 / 动作 / 快捷键 / 说明」，展示当前键位，支持双击行或「修改按键…」；「关闭」「恢复默认」（当前行）「全部恢复默认」（`QMessageBox.question` 二次确认）「启用快捷键」复选框；`apply_key(id, key)` 调用 `ShortcutManager.set_binding`，捕获 `InvalidShortcutError` / `ShortcutConflictError` 后内联提示并拒绝保存，保存成功发 `changed` 让主窗口即时刷新；`KeyCaptureDialog` 捕获下一次按键（Esc 取消、BackSpace 清除键位），带修饰键/单键合法性校验。
+  - 设置与模型页 `app/ui/pages/settings_page.py` 新增「快捷键」卡片：`shortcuts_enabled_check`、`shortcuts_manage_btn`（管理按键…）、`shortcuts_hint`（提示 F1 打开一览与当前发送键），通过 `_shortcut_manager()` 查找主窗口管理器并在 `on_page_shown` 时同步开关与提示，切换总开关即时写入并刷新。
+- **测试**：新增 `tests/test_v016_shortcuts.py` 13 例（默认键位按作用域不冲突、键位规范化与显示、焦点规则、管理器读写/持久化/存储路径、冲突检测、恢复默认、设置页总开关、按键捕获对话框非法/清除/Escape、一览对话框展示/改键/冲突拒绝/恢复默认、全局快捷键与 F1 对话框、改键与总开关端到端 tooltip/生效/暂停、对话发送键与改键、画布快捷键与改键）；`tests/conftest.py` 新增 autouse `_isolate_shortcut_settings`（`JINGYING_SHORTCUT_SETTINGS` 指向临时 ini）。
+- **约束与说明**：快捷键只在主窗口内生效（WindowShortcut），不注册系统全局热键；键位保存在本机 QSettings（ini 测试用临时文件），不随包分发；安装包体积只增加代码，不新增模型或二进制。

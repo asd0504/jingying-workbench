@@ -247,30 +247,9 @@ class GraphView(QGraphicsView):
                 event.accept()
                 return
         elif key == Qt.Key.Key_Z and mods & Qt.KeyboardModifier.ControlModifier:
-            if isinstance(scene, GraphScene):
-                if mods & Qt.KeyboardModifier.ShiftModifier:
-                    scene.undo_stack.redo()
-                else:
-                    scene.undo_stack.undo()
-                event.accept()
-                return
-        elif key == Qt.Key.Key_Y and mods & Qt.KeyboardModifier.ControlModifier:
-            if isinstance(scene, GraphScene):
-                scene.undo_stack.redo()
-                event.accept()
-                return
-        elif key == Qt.Key.Key_S and mods & Qt.KeyboardModifier.ControlModifier:
-            self.saveRequested.emit()
-            event.accept()
-            return
-        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and mods & Qt.KeyboardModifier.ControlModifier:
-            self.runRequested.emit()
-            event.accept()
-            return
-        elif key in (Qt.Key.Key_0,) and mods & Qt.KeyboardModifier.ControlModifier:
-            self.reset_view()
-            event.accept()
-            return
+            # v0.16.0：撤销/重做/保存/运行/适应视图改由主窗口快捷键管理器统一分发
+            # （支持自定义改键）；直接实例化 GraphView 时不再内置这些组合键。
+            pass
         super().keyPressEvent(event)
 
     def keyReleaseEvent(self, event) -> None:  # noqa: N802
