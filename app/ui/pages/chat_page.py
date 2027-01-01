@@ -9,13 +9,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer
+from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -29,12 +31,13 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSpinBox,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
 )
 
-from app.engines import chat, chat_memory, deploy
+from app.engines import chat, chat_memory, content_safety, deploy
 from app.engines.common import CancelledError
 from app.ui.pages.shared import BaseTaskPage, MainCard
 from app.ui.theme import current_palette
@@ -136,33 +139,60 @@ class MessageText(QTextBrowser):
 
 
 class ChatBubble(QWidget):
-    """单条聊天气泡：用户右对齐、助手左对齐带头像与复制按钮。"""
+    """单条聊天气泡：用户右对齐、助手左对齐带头像；支持复制、编辑、重新生成、删除。"""
 
     def __init__(self, role: str, content: str, *, thinking: bool = False, parent=None) -> None:
         super().__init__(parent)
         self.role = "user" if role == "user" else "assistant"
-        self.content = content
-        self.thinking = thinking
+        self.content = str(content or "")
+        self.thinking = bool(thinking) and self.role == "assistant"
+        self.streaming = False
+        self.message_index = -1
         self._max_width = 700
+        self._text_max_width = 640
+        self._on_edit = None
+        self._on_regenerate = None
+        self._on_delete = None
         self.text: MessageText | None = None
         self.copy_btn: QPushButton | None = None
+        self.edit_btn: QPushButton | None = None
+        self.regenerate_btn: QPushButton | None = None
+        self.delete_btn: QPushButton | None = None
+        self.action_bar: QWidget | None = None
+
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(8)
 
         if self.role == "user":
-            outer.addStretch(1)
-            frame = QFrame()
+            wrap = QWidget(self)
+            wrap.setObjectName("chatUserWrap")
+            wl = QVBoxLayout(wrap)
+            wl.setContentsMargins(0, 0, 0, 0)
+            wl.setSpacing(3)
+            frame = QFrame(wrap)
             frame.setObjectName("chatUserBubble")
             frame.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
             lay = QVBoxLayout(frame)
             lay.setContentsMargins(12, 9, 12, 9)
             lay.setSpacing(0)
             self.text = MessageText(markdown=False, parent=frame)
-            self.text.set_content(content, max_width=max(120, self._max_width - 26))
+            self.text.set_content(self.content, max_width=max(120, self._max_width - 26))
             lay.addWidget(self.text)
+            wl.addWidget(frame, 0, Qt.AlignmentFlag.AlignRight)
+            self.action_bar = QWidget(wrap)
+            ab = QHBoxLayout(self.action_bar)
+            ab.setContentsMargins(0, 0, 0, 0)
+            ab.setSpacing(2)
+            ab.addStretch(1)
+            self.copy_btn = self._action_button("复制", self._copy_content, ab)
+            self.edit_btn = self._action_button("编辑", self._emit_edit, ab)
+            self.delete_btn = self._action_button("删除", self._emit_delete, ab)
+            wl.addWidget(self.action_bar, 0, Qt.AlignmentFlag.AlignRight)
             self._frame = frame
-            outer.addWidget(frame, 0)
+            self._wrap = wrap
+            outer.addStretch(1)
+            outer.addWidget(wrap, 0)
             return
 
         avatar = QLabel("净", self)
@@ -177,59 +207,93 @@ class ChatBubble(QWidget):
         wrap.setMaximumWidth(self._max_width)
         wl = QVBoxLayout(wrap)
         wl.setContentsMargins(0, 0, 0, 0)
-        wl.setSpacing(4)
-
-        if thinking:
-            frame = QFrame(wrap)
-            frame.setObjectName("chatThinkingBubble")
-            fl = QHBoxLayout(frame)
-            fl.setContentsMargins(12, 9, 12, 9)
-            fl.setSpacing(0)
-            label = QLabel(content or "正在思考…", frame)
-            label.setObjectName("chatThinkingLabel")
-            fl.addWidget(label)
-            wl.addWidget(frame, 0, Qt.AlignmentFlag.AlignLeft)
-        else:
-            sender = QLabel("净影助手", wrap)
-            sender.setObjectName("chatSender")
-            wl.addWidget(sender)
-            frame = QFrame(wrap)
-            frame.setObjectName("chatAssistantBubble")
-            fl = QVBoxLayout(frame)
-            fl.setContentsMargins(0, 0, 0, 0)
-            fl.setSpacing(0)
-            self.text = MessageText(markdown=True, parent=frame)
-            self.text.set_content(content, max_width=self._max_width)
-            fl.addWidget(self.text)
-            wl.addWidget(frame)
-            self.copy_btn = QPushButton("复制", wrap)
-            self.copy_btn.setObjectName("chatCopyBtn")
-            self.copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-            self.copy_btn.setToolTip("复制助手回复的 Markdown 原文")
-            self.copy_btn.clicked.connect(self._copy_content)
-            row = QHBoxLayout()
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(0)
-            row.addWidget(self.copy_btn)
-            row.addStretch(1)
-            wl.addLayout(row)
+        wl.setSpacing(3)
+        sender = QLabel("净影助手", wrap)
+        sender.setObjectName("chatSender")
+        wl.addWidget(sender)
+        frame = QFrame(wrap)
+        frame.setObjectName("chatAssistantBubble")
+        fl = QVBoxLayout(frame)
+        fl.setContentsMargins(0, 0, 0, 0)
+        fl.setSpacing(0)
+        self.text = MessageText(markdown=True, parent=frame)
+        self.text.set_content("正在思考…" if self.thinking else self.content, max_width=self._max_width)
+        fl.addWidget(self.text)
+        wl.addWidget(frame)
+        self._frame = frame
+        self.action_bar = QWidget(wrap)
+        ab = QHBoxLayout(self.action_bar)
+        ab.setContentsMargins(0, 0, 0, 0)
+        ab.setSpacing(2)
+        self.copy_btn = self._action_button("复制", self._copy_content, ab)
+        self.regenerate_btn = self._action_button("重新生成", self._emit_regenerate, ab)
+        self.delete_btn = self._action_button("删除", self._emit_delete, ab)
+        ab.addStretch(1)
+        wl.addWidget(self.action_bar)
         self._wrap = wrap
         outer.addWidget(wrap, 1)
+        self._update_action_visibility()
+
+    def _action_button(self, text: str, slot, layout: QHBoxLayout) -> QPushButton:
+        btn = QPushButton(text, self.action_bar)
+        btn.setObjectName("chatActionBtn")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.clicked.connect(slot)
+        layout.addWidget(btn)
+        return btn
+
+    def set_action_callbacks(self, on_edit=None, on_regenerate=None, on_delete=None) -> None:
+        self._on_edit = on_edit
+        self._on_regenerate = on_regenerate
+        self._on_delete = on_delete
+
+    def _emit_edit(self) -> None:
+        if callable(self._on_edit):
+            self._on_edit(self.message_index)
+
+    def _emit_regenerate(self) -> None:
+        if callable(self._on_regenerate):
+            self._on_regenerate(self.message_index)
+
+    def _emit_delete(self) -> None:
+        if callable(self._on_delete):
+            self._on_delete(self.message_index)
+
+    def _update_action_visibility(self) -> None:
+        if self.action_bar is not None:
+            self.action_bar.setVisible(not self.thinking and not self.streaming)
+
+    def set_content(self, content: str, *, thinking: bool | None = None, streaming: bool | None = None) -> None:
+        if thinking is not None:
+            self.thinking = bool(thinking) and self.role == "assistant"
+        if streaming is not None:
+            self.streaming = bool(streaming)
+        self.content = str(content or "")
+        if self.text is not None:
+            if self.role == "assistant" and self.thinking:
+                shown = self.content or "正在思考…"
+            else:
+                shown = self.content
+            self.text.set_content(shown, max_width=self._text_max_width)
+        self._update_action_visibility()
 
     def set_max_width(self, width: int) -> None:
         outer_max = max(320, int(width))
         if self.role == "user":
             # 用户气泡右对齐，最宽约占内容区的 72%，短消息贴合文字宽度
             self._max_width = max(260, int(outer_max * 0.72))
+            self._wrap.setMaximumWidth(self._max_width)
             self._frame.setMaximumWidth(self._max_width)
+            self._text_max_width = max(120, self._max_width - 26)
             if self.text is not None:
-                self.text.set_max_width(self._max_width - 26)
+                self.text.set_max_width(self._text_max_width)
         else:
             # 助手正文左对齐，铺满内容区（头像右侧全部可用宽度）
             self._max_width = outer_max
-            self._wrap.setMaximumWidth(self._max_width)
+            self._wrap.setMaximumWidth(outer_max)
+            self._text_max_width = outer_max
             if self.text is not None:
-                self.text.set_max_width(self._max_width)
+                self.text.set_max_width(self._text_max_width)
 
     def _copy_content(self) -> None:
         QApplication.clipboard().setText(self.content)
@@ -253,7 +317,11 @@ class ChatBubble(QWidget):
 
 
 class ChatMessageList(QScrollArea):
-    """可滚动消息列表，兼容旧版 display.toPlainText()/clear()/verticalScrollBar() 访问方式。"""
+    """可滚动消息列表：增量追加气泡、流式更新最后一条；兼容旧版 toPlainText()/clear() 访问方式。"""
+
+    editRequested = Signal(int)
+    regenerateRequested = Signal(int)
+    deleteRequested = Signal(int)
 
     def __init__(self, quick_prompts, on_quick, parent=None) -> None:
         super().__init__(parent)
@@ -264,6 +332,8 @@ class ChatMessageList(QScrollArea):
         self.viewport().setObjectName("chatMessageViewport")
         self._raw_messages: list[dict] = []
         self._thinking = False
+        self._streaming = False
+        self._streaming_text = ""
         self.message_widgets: list[ChatBubble] = []
         self._container = QWidget()
         self._container.setObjectName("chatMessageContainer")
@@ -318,6 +388,31 @@ class ChatMessageList(QScrollArea):
         # 扣掉消息列表左右 16px 内边距，作为整行内容区可用宽度
         return max(300, vw - 32)
 
+    def _make_bubble(self, role: str, content: str, *, thinking: bool = False, index: int = -1) -> ChatBubble:
+        bubble = ChatBubble(role, content, thinking=thinking, parent=self._container)
+        bubble.set_action_callbacks(
+            lambda i: self.editRequested.emit(int(i)),
+            lambda i: self.regenerateRequested.emit(int(i)),
+            lambda i: self.deleteRequested.emit(int(i)),
+        )
+        bubble.message_index = int(index)
+        bubble.set_max_width(self._max_bubble_width())
+        return bubble
+
+    def _show_message_area(self, has_content: bool) -> None:
+        if has_content:
+            self._empty.setVisible(False)
+            self._layout.setStretch(0, 0)
+        else:
+            self._empty.setVisible(True)
+            self._layout.setStretch(0, 1)
+        self._layout.setStretch(self._layout.count() - 1, 1 if has_content else 0)
+
+    def _insert_bubble(self, bubble: ChatBubble) -> None:
+        pos = self._layout.count() - 1
+        self._layout.insertWidget(pos, bubble)
+        self.message_widgets.append(bubble)
+
     def render_messages(self, history: list[dict], *, thinking: bool = False) -> None:
         for w in self.message_widgets:
             self._layout.removeWidget(w)
@@ -328,30 +423,82 @@ class ChatMessageList(QScrollArea):
             for m in (history or [])
         ]
         self._thinking = bool(thinking)
+        self._streaming = False
+        self._streaming_text = ""
         has_content = bool(self._raw_messages) or self._thinking
-        last = self._layout.count() - 1
+        self._show_message_area(has_content)
         if has_content:
-            self._empty.setVisible(False)
-            self._layout.setStretch(0, 0)
-            self._layout.setStretch(last, 1)
-            pos = last
-            max_w = self._max_bubble_width()
-            for item in self._raw_messages:
-                bubble = ChatBubble(item["role"], item["content"], parent=self._container)
-                bubble.set_max_width(max_w)
-                self._layout.insertWidget(pos, bubble)
-                pos += 1
-                self.message_widgets.append(bubble)
+            for i, item in enumerate(self._raw_messages):
+                self._insert_bubble(self._make_bubble(item["role"], item["content"], index=i))
             if self._thinking:
-                bubble = ChatBubble("assistant", "正在思考…", thinking=True, parent=self._container)
-                bubble.set_max_width(max_w)
-                self._layout.insertWidget(pos, bubble)
-                self.message_widgets.append(bubble)
-        else:
-            self._empty.setVisible(True)
-            self._layout.setStretch(0, 1)
-            self._layout.setStretch(last, 0)
+                self._insert_bubble(
+                    self._make_bubble("assistant", "正在思考…", thinking=True, index=len(self._raw_messages))
+                )
         QTimer.singleShot(0, self.scroll_to_bottom)
+
+    def append_message(self, role: str, content: str) -> ChatBubble:
+        """增量追加一条已确定消息，不重建已有气泡。"""
+        self._thinking = False
+        self._streaming = False
+        self._streaming_text = ""
+        self._show_message_area(True)
+        idx = len(self._raw_messages)
+        self._raw_messages.append({"role": "user" if role == "user" else "assistant", "content": str(content or "")})
+        bubble = self._make_bubble(role, str(content or ""), index=idx)
+        self._insert_bubble(bubble)
+        QTimer.singleShot(0, self.scroll_to_bottom)
+        return bubble
+
+    def begin_assistant_stream(self) -> ChatBubble:
+        """新增一个流式助手占位气泡（尚未写入历史消息）。"""
+        self._thinking = True
+        self._streaming = True
+        self._streaming_text = ""
+        self._show_message_area(True)
+        bubble = self._make_bubble("assistant", "正在思考…", thinking=True, index=len(self._raw_messages))
+        bubble.streaming = True
+        bubble._update_action_visibility()
+        self._insert_bubble(bubble)
+        QTimer.singleShot(0, self.scroll_to_bottom)
+        return bubble
+
+    def update_assistant_stream(self, text: str) -> None:
+        if not self.message_widgets:
+            return
+        self._streaming_text = str(text or "")
+        self._thinking = False
+        bubble = self.message_widgets[-1]
+        bubble.set_content(self._streaming_text, thinking=False, streaming=True)
+
+    def finish_assistant_stream(self, content: str) -> ChatBubble:
+        text = str(content or "")
+        if self._streaming and self.message_widgets:
+            bubble = self.message_widgets[-1]
+            bubble.message_index = len(self._raw_messages)
+            bubble.set_content(text, thinking=False, streaming=False)
+        else:
+            bubble = self._make_bubble("assistant", text, index=len(self._raw_messages))
+            self._show_message_area(True)
+            self._insert_bubble(bubble)
+        self._raw_messages.append({"role": "assistant", "content": text})
+        self._thinking = False
+        self._streaming = False
+        self._streaming_text = ""
+        QTimer.singleShot(0, self.scroll_to_bottom)
+        return bubble
+
+    def remove_active_assistant(self) -> None:
+        """移除尚未写入历史的流式占位/半成品气泡（失败或空取消时）。"""
+        if not self._streaming:
+            return
+        if self.message_widgets:
+            w = self.message_widgets.pop()
+            self._layout.removeWidget(w)
+            w.deleteLater()
+        self._streaming = False
+        self._thinking = False
+        self._streaming_text = ""
+        self._show_message_area(bool(self._raw_messages))
 
     def refresh_theme(self) -> None:
         for b in self.message_widgets:
@@ -364,10 +511,6 @@ class ChatMessageList(QScrollArea):
             b.set_max_width(mw)
 
     def scroll_to_bottom(self) -> None:
-        # 气泡高度是 Markdown/QTextDocument 排版后异步确定的：先排空布局事件，
-        # 再读取滚动条范围，确保紧跟着布局变化也能准确滚到最新消息。
-        for _ in range(2):
-            QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
         bar = self.verticalScrollBar()
         bar.setValue(bar.maximum())
 
@@ -376,7 +519,9 @@ class ChatMessageList(QScrollArea):
         for item in self._raw_messages:
             who = "你" if item.get("role") == "user" else "助手"
             parts.append(f"{who}：\n{item.get('content', '')}")
-        if self._thinking:
+        if self._streaming:
+            parts.append(f"助手：\n{self._streaming_text or '正在思考…'}")
+        elif self._thinking:
             parts.append("助手：\n正在思考…")
         return "\n\n".join(parts)
 
@@ -395,6 +540,12 @@ class ChatPage(BaseTaskPage):
         self._last_extract_len = 0
         self._session: dict = {}
         self._memory_settings: dict = chat_memory.load_memory_settings()
+        self._editing_index: int | None = None
+        self._streaming_active = False
+        self._streaming_parts: list[str] = []
+        self._stream_timer = QTimer(self)
+        self._stream_timer.setSingleShot(True)
+        self._stream_timer.timeout.connect(self._flush_stream_ui)
         self._build_ui()
         self._load_initial_session()
         self._sync_memory_controls()
@@ -533,6 +684,41 @@ class ChatPage(BaseTaskPage):
         self.provider_status_label.setObjectName("hintLabel")
         self.provider_status_label.setWordWrap(True)
         sp.addWidget(self.provider_status_label)
+
+        # v0.18.0：生成参数（温度 / 最大回复长度 / 自定义系统提示词）与对话内容审查开关
+        gen = chat.load_generation_settings()
+        gen_form = QFormLayout()
+        gen_form.setContentsMargins(0, 0, 0, 0)
+        gen_form.setHorizontalSpacing(10)
+        gen_form.setVerticalSpacing(6)
+        self.temperature_spin = QDoubleSpinBox()
+        self.temperature_spin.setRange(0.0, 2.0)
+        self.temperature_spin.setSingleStep(0.1)
+        self.temperature_spin.setDecimals(2)
+        self.temperature_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.temperature_spin.setValue(float(gen.get("temperature", chat.DEFAULT_TEMPERATURE)))
+        self.temperature_spin.setToolTip("越低越稳定保守，越高越发散；本地小模型推荐 0.2–0.7。")
+        self.max_tokens_spin = QSpinBox()
+        self.max_tokens_spin.setRange(128, 32768)
+        self.max_tokens_spin.setSingleStep(256)
+        self.max_tokens_spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.max_tokens_spin.setValue(int(gen.get("max_tokens", chat.DEFAULT_MAX_TOKENS)))
+        self.max_tokens_spin.setToolTip("单次回复的最大 token 数；设大一些可避免长回复被截断（会占用更多显存/上下文）。")
+        self.system_prompt_edit = QPlainTextEdit()
+        self.system_prompt_edit.setFixedHeight(72)
+        self.system_prompt_edit.setPlaceholderText("留空则使用默认系统提示词（净影工作台助手）。")
+        self.system_prompt_edit.setPlainText(str(gen.get("system_prompt") or chat.SYSTEM_PROMPT))
+        gen_form.addRow("温度", self.temperature_spin)
+        gen_form.addRow("最大回复", self.max_tokens_spin)
+        gen_form.addRow("系统提示词", self.system_prompt_edit)
+        sp.addLayout(gen_form)
+        self.review_toggle = QCheckBox("启用对话内容审查（输入/输出关键词过滤）")
+        self.review_toggle.setToolTip("开启后发送前检查输入、保存前检查助手回复；个人离线使用可关闭。")
+        self.review_toggle.setChecked(bool(gen.get("review_enabled", True)))
+        self.review_toggle.toggled.connect(lambda _: self._save_generation_settings())
+        sp.addWidget(self.review_toggle)
+        self.temperature_spin.editingFinished.connect(self._save_generation_settings)
+        self.max_tokens_spin.editingFinished.connect(self._save_generation_settings)
         self.settings_panel.setVisible(False)
         outer.addWidget(self.settings_panel)
 
@@ -572,6 +758,9 @@ class ChatPage(BaseTaskPage):
         chat_card.body.addWidget(self.error_banner)
 
         self.display = ChatMessageList(chat.QUICK_PROMPTS, self._apply_quick, chat_card)
+        self.display.editRequested.connect(self._on_edit_message)
+        self.display.regenerateRequested.connect(self._on_regenerate_message)
+        self.display.deleteRequested.connect(self._on_delete_message)
         self.quick_buttons = self.display.quick_buttons
         self.display.setMinimumHeight(220)
         chat_card.body.addWidget(self.display, 1)
@@ -637,6 +826,9 @@ class ChatPage(BaseTaskPage):
         self._load_history_from_session()
 
     def _load_history_from_session(self) -> None:
+        self._editing_index = None
+        self._streaming_active = False
+        self._streaming_parts = []
         self.history = [{"role": m["role"], "content": m["content"]} for m in (self._session.get("messages") or [])]
         self._refresh_sessions_combo(self._session.get("id"))
         self._render()
@@ -980,11 +1172,25 @@ class ChatPage(BaseTaskPage):
         self._update_memory_status()
         self._set_status(f"已切换到 {chat.provider_info(self.provider)['name']}。")
 
+    def _save_generation_settings(self, *args) -> None:
+        if not hasattr(self, "temperature_spin"):
+            return
+        try:
+            chat.save_generation_settings(
+                temperature=float(self.temperature_spin.value()),
+                max_tokens=int(self.max_tokens_spin.value()),
+                system_prompt=self.system_prompt_edit.toPlainText().strip(),
+                review_enabled=bool(self.review_toggle.isChecked()),
+            )
+        except Exception:  # noqa: BLE001
+            pass
+
     def _save_current(self) -> None:
         try:
             chat.save_chat_settings(self.provider, self.base_edit.text().strip(), self.model_combo.currentText().strip())
         except Exception as exc:  # noqa: BLE001
             self._set_status(f"配置未保存：{exc}")
+        self._save_generation_settings()
 
     def _apply_quick(self, prompt: str) -> None:
         self.input_edit.setPlainText(prompt)
@@ -1005,6 +1211,9 @@ class ChatPage(BaseTaskPage):
     def _on_clear(self) -> None:
         if self._busy:
             return
+        self._editing_index = None
+        self._streaming_active = False
+        self._streaming_parts = []
         self.history.clear()
         self.display.clear()
         if self._session:
@@ -1046,18 +1255,138 @@ class ChatPage(BaseTaskPage):
 
         self.start_job(job, done)
 
-    # ---------------- 发送 ----------------
+    # ---------------- 发送与流式生成 ----------------
+    def _review_enabled(self) -> bool:
+        try:
+            return bool(self.review_toggle.isChecked())
+        except Exception:  # noqa: BLE001
+            return True
+
+    def _review_text(self, text: str, phase: str) -> str | None:
+        """返回拦截原因；通过或无审查时返回 None。"""
+        if not self._review_enabled():
+            return None
+        try:
+            res = content_safety.review_prompt(text)
+        except Exception:  # noqa: BLE001
+            return None
+        if res.get("allowed", True):
+            return None
+        label = "消息" if phase == "input" else "回复"
+        reason = str(res.get("reason") or "命中内容审查规则").replace("提示词命中内容审查规则：", "")
+        return f"{label}未通过对话内容审查：{reason}"
+
+    def _truncate_history(self, keep: int) -> None:
+        keep = max(0, int(keep))
+        self.history = self.history[:keep]
+        if self._session:
+            try:
+                self._session = chat_memory.truncate_messages(self._session["id"], keep)
+                self._refresh_sessions_combo(self._session.get("id"))
+            except Exception as exc:  # noqa: BLE001
+                self._set_status(f"保存会话失败：{exc}")
+        self._render()
+
+    def _on_edit_message(self, index: int) -> None:
+        if self._busy:
+            return
+        idx = int(index)
+        if idx < 0 or idx >= len(self.history):
+            return
+        if self.history[idx].get("role") != "user":
+            return
+        self._editing_index = idx
+        self.input_edit.setPlainText(str(self.history[idx].get("content") or ""))
+        self.input_edit.setFocus()
+        cur = self.input_edit.textCursor()
+        cur.movePosition(cur.MoveOperation.End)
+        self.input_edit.setTextCursor(cur)
+        self._hide_banner()
+        self._set_status("正在编辑消息：发送后将替换该消息及之后的对话。")
+
+    def _on_delete_message(self, index: int) -> None:
+        if self._busy:
+            return
+        idx = int(index)
+        if idx < 0 or idx >= len(self.history):
+            return
+        ans = QMessageBox.question(
+            self, "删除消息",
+            "确定删除这条消息吗？此操作不可撤销。",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        self.history.pop(idx)
+        if self._session:
+            try:
+                self._session = chat_memory.delete_message(self._session["id"], idx)
+                self._refresh_sessions_combo(self._session.get("id"))
+            except Exception as exc:  # noqa: BLE001
+                self._set_status(f"保存会话失败：{exc}")
+        if self._editing_index is not None:
+            if self._editing_index == idx:
+                self._editing_index = None
+            elif self._editing_index > idx:
+                self._editing_index -= 1
+        self._render()
+        self._update_memory_status()
+        self._set_status("已删除该消息。")
+
+    def _on_regenerate_message(self, index: int) -> None:
+        if self._busy:
+            return
+        idx = int(index)
+        if idx < 0 or idx >= len(self.history) or self.history[idx].get("role") != "assistant":
+            return
+        u_idx = idx - 1
+        while u_idx >= 0 and self.history[u_idx].get("role") != "user":
+            u_idx -= 1
+        if u_idx < 0:
+            self._set_status("找不到对应的用户消息，无法重新生成。")
+            return
+        later = len(self.history) - 1 - idx
+        if later > 0:
+            ans = QMessageBox.question(
+                self, "重新生成",
+                f"重新生成将丢弃当前回复及之后的 {later} 条消息，是否继续？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+        user_text = str(self.history[u_idx].get("content") or "")
+        self._editing_index = None
+        self._hide_banner()
+        self._truncate_history(u_idx)
+        self._start_send(user_text, clear_input=False)
+
     def _on_send(self) -> None:
         if self._busy:
             return
         text = self.input_edit.toPlainText().strip()
         if not text:
             return
+        self._start_send(text, clear_input=True)
+
+    def _start_send(self, text: str, *, clear_input: bool) -> None:
+        text = str(text or "").strip()
+        if not text or self._busy:
+            return
         self._last_action = "send"
         self._job_kind = "send"
         provider = self.provider
         base = self.base_edit.text().strip()
         model = self.model_combo.currentText().strip() or chat.load_chat_settings(provider)["model"]
+
+        if self._review_enabled():
+            blocked = self._review_text(text, "input")
+            if blocked:
+                self._set_banner(blocked + "（可在右上角「设置/记忆」中关闭对话内容审查）", show_retry=False)
+                self._set_status("对话未发送：消息未通过内容审查。")
+                return
+        review_on = self._review_enabled()
 
         if provider == "local":
             # 发送前快速探测：未安装/未启动/无模型时给出页面内指引，不弹阻塞对话框
@@ -1089,13 +1418,26 @@ class ChatPage(BaseTaskPage):
                 self.model_combo.blockSignals(False)
                 return
 
+        # 编辑重发：输入审查与本地预检通过后才真正截断旧消息
+        if self._editing_index is not None:
+            idx = int(self._editing_index)
+            self._editing_index = None
+            if 0 <= idx <= len(self.history):
+                self._truncate_history(idx)
+
         self._hide_banner()
         self._save_current()
+        temperature = float(self.temperature_spin.value()) if hasattr(self, "temperature_spin") else chat.DEFAULT_TEMPERATURE
+        max_tokens = int(self.max_tokens_spin.value()) if hasattr(self, "max_tokens_spin") else chat.DEFAULT_MAX_TOKENS
+        system_prompt = (
+            self.system_prompt_edit.toPlainText().strip()
+            if hasattr(self, "system_prompt_edit") else ""
+        ) or chat.SYSTEM_PROMPT
         # 关键：拼装上下文时使用「发送前的历史」+ 长期记忆 + 当前会话剧情摘要 + 最近 N 轮原文
         base_history = [dict(m) for m in self.history]
         self._memory_settings = chat_memory.load_memory_settings()
         messages = chat_memory.build_context_messages(
-            base_history, text, session=self._session, settings=self._memory_settings
+            base_history, text, session=self._session, settings=self._memory_settings, system_prompt=system_prompt
         )
 
         self.history.append({"role": "user", "content": text})
@@ -1104,38 +1446,91 @@ class ChatPage(BaseTaskPage):
             self._refresh_sessions_combo(self._session["id"])
         except Exception as exc:  # noqa: BLE001
             self._set_status(f"保存会话失败：{exc}")
-        self._render(thinking=True)
-        self.input_edit.clear()
+        # 增量追加用户气泡与流式助手占位，不再重建全部历史气泡
+        self.display.append_message("user", text)
+        self._streaming_active = True
+        self._streaming_parts = []
+        self.display.begin_assistant_stream()
+        if clear_input:
+            self.input_edit.clear()
         sid = self._session["id"]
 
-        def job(progress, cancel):
-            progress(0, 0, "正在请求模型…")
-            reply = chat.send_chat(
+        def job(progress, cancel, emit):
+            progress(0, 0, "正在生成回复…")
+
+            def on_delta(chunk: str) -> None:
+                if chunk:
+                    emit(chunk)
+
+            reply = chat.send_chat_stream(
                 provider,
                 messages,
                 base_url=base,
                 model=model,
                 api_key=getattr(self, "_inline_key", ""),
+                temperature=temperature,
+                max_tokens=max_tokens,
+                cancel_event=cancel,
+                on_delta=on_delta,
             )
-            if cancel.is_set():
-                raise CancelledError("已取消")
-            return reply
+            return {"content": reply if isinstance(reply, str) else str(reply or ""), "stopped": bool(cancel.is_set())}
 
-        def done(reply: str) -> None:
-            content = reply or "（模型返回空内容）"
+        def done(result) -> None:
+            if isinstance(result, dict):
+                content = str(result.get("content") or "")
+                stopped = bool(result.get("stopped"))
+            else:
+                content = str(result or "")
+                stopped = False
+            self._stream_timer.stop()
+            self._streaming_active = False
+            self._streaming_parts = []
+            if stopped and not content:
+                self.display.remove_active_assistant()
+                self._set_status("已停止生成。")
+                return
+            if not content:
+                content = "（模型返回空内容）"
+            blocked_note = self._review_text(content, "output") if review_on else None
+            if blocked_note:
+                content = "该回复未通过对话内容审查，已拦截。"
+                self._set_banner(blocked_note + "（可在右上角「设置/记忆」中关闭对话内容审查）", show_retry=False)
+            self.display.finish_assistant_stream(content)
             self.history.append({"role": "assistant", "content": content})
             try:
                 self._session = chat_memory.append_message(sid, "assistant", content)
                 self._refresh_sessions_combo(sid)
             except Exception as exc:  # noqa: BLE001
                 self._set_status(f"保存会话失败：{exc}")
-            self._render()
             self._update_memory_status()
-            self._set_status("回复完成。")
-            # 等当前 Worker 的 finished 信号处理完，再串行启动自动摘要/记忆提取
-            QTimer.singleShot(0, self._after_reply)
+            if blocked_note:
+                self._set_status("回复被内容审查拦截。")
+            elif stopped:
+                self._set_status("已停止生成，已保留已生成的内容。")
+            else:
+                self._set_status("回复完成。")
+            if not blocked_note:
+                # 等当前 Worker 的 finished 信号处理完，再串行启动自动摘要/记忆提取
+                QTimer.singleShot(0, self._after_reply)
 
-        self.start_job(job, done)
+        self.start_stream_job(job, done, self._on_stream_chunk)
+
+    def _on_stream_chunk(self, delta: str) -> None:
+        if not self._streaming_active:
+            return
+        if delta:
+            self._streaming_parts.append(str(delta))
+        if not self._stream_timer.isActive():
+            self._stream_timer.start(33)
+
+    def _flush_stream_ui(self) -> None:
+        if not self._streaming_active:
+            return
+        text = "".join(self._streaming_parts)
+        if not text:
+            return
+        self.display.update_assistant_stream(text)
+        QTimer.singleShot(0, self._scroll_display_to_bottom)
 
     def _after_reply(self) -> None:
         if not self._session:
@@ -1207,8 +1602,14 @@ class ChatPage(BaseTaskPage):
                 QTimer.singleShot(0, self._maybe_auto_extract)
             return
         self._job_kind = "send"
-        if self._last_action == "send" and self.history and self.history[-1].get("role") == "user":
-            # 保留用户消息，移除“正在思考”占位显示
+        had_stream = bool(self._streaming_active)
+        if had_stream:
+            self._stream_timer.stop()
+            self._streaming_active = False
+            self._streaming_parts = []
+            self.display.remove_active_assistant()
+        if not had_stream and self._last_action == "send" and self.history and self.history[-1].get("role") == "user":
+            # 非流式遗留场景：保留用户消息，移除“正在思考”占位显示
             self._render()
         if "取消" in msg:
             self._set_banner("请求已取消。", show_retry=True)

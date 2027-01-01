@@ -100,6 +100,9 @@ QFrame#chatThinkingBubble {{ background: {input_bg}; border: 1px dashed {border_
 QLabel#chatThinkingLabel {{ color: {text_muted}; font-size: 12px; }}
 QPushButton#chatCopyBtn {{ background: transparent; border: none; color: {text_muted}; font-size: 12px; padding: 2px 6px; border-radius: 6px; }}
 QPushButton#chatCopyBtn:hover {{ background: {hover_bg}; color: {soft_text}; }}
+QPushButton#chatActionBtn {{ background: transparent; border: none; color: {text_muted}; font-size: 12px; padding: 2px 6px; border-radius: 6px; }}
+QPushButton#chatActionBtn:hover {{ background: {hover_bg}; color: {soft_text}; }}
+QPushButton#chatActionBtn:disabled {{ color: {text_muted}; }}
 /* v0.17.0 可收起侧栏 */
 QPushButton#sidebarToggleBtn {{ background: transparent; border: 1px solid {border_soft}; border-radius: 8px; padding: 2px 8px; color: {text_muted}; font-size: 15px; font-weight: 700; min-width: 22px; }}
 QPushButton#sidebarToggleBtn:hover {{ background: {hover_bg}; border-color: {hover_border}; color: {soft_text}; }}

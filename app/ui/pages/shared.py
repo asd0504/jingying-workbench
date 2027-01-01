@@ -144,6 +144,23 @@ class BaseTaskPage(QWidget):
         worker.finished.connect(self._on_worker_finished)
         worker.start()
 
+    def start_stream_job(self, job, on_success, on_chunk) -> None:
+        """流式任务：job(progress, cancel_event, emit_chunk)，分块经 chunk 信号回到主线程。"""
+        self._cancel_event = threading.Event()
+        self._pending_success = on_success
+        self.progress_bar.setRange(0, 0)
+        self.progress_bar.setValue(0)
+        self._set_busy(True)
+        self._set_status("正在准备…")
+        worker = Worker(lambda progress, emit: job(progress, self._cancel_event, emit), self, wants_chunk=True)
+        self._worker = worker
+        worker.progress.connect(self._on_worker_progress)
+        worker.chunk.connect(on_chunk)
+        worker.succeeded.connect(self._on_worker_succeeded)
+        worker.failed.connect(self._on_worker_failed)
+        worker.finished.connect(self._on_worker_finished)
+        worker.start()
+
     def _on_worker_progress(self, done: int, total: int, msg: str) -> None:
         if total > 0:
             pct = max(0, min(100, int(done * 100 / total)))

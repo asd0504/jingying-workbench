@@ -367,7 +367,7 @@ def test_chat_page_send_preflight_blocks_without_ollama(qtbot, monkeypatch) -> N
         "installed": False, "running": False, "models": [], "state": "not_installed", "state_label": "未安装", "detail": "",
     })
     sent = {"n": 0}
-    monkeypatch.setattr(chat, "send_chat", lambda *a, **k: sent.__setitem__("n", sent["n"] + 1))
+    monkeypatch.setattr(chat, "send_chat_stream", lambda *a, **k: sent.__setitem__("n", sent["n"] + 1))
 
     from app.ui.pages.chat_page import ChatPage
 
@@ -390,7 +390,7 @@ def test_chat_page_send_local_success_and_go_deploy(qtbot, monkeypatch) -> None:
         "installed": True, "running": True, "models": ["qwen3:4b"],
         "state": "ready", "state_label": "就绪", "detail": "运行中 · 1 个本地模型",
     })
-    monkeypatch.setattr(chat, "send_chat", lambda *a, **k: "你好，我是本地模型。")
+    monkeypatch.setattr(chat, "send_chat_stream", lambda *a, **k: "你好，我是本地模型。")
     from PySide6.QtWidgets import QWidget
     from app.ui.pages.chat_page import ChatPage
 

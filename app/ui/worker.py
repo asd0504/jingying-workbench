@@ -9,16 +9,22 @@ from app.engines.common import CancelledError
 
 class Worker(QThread):
     progress = Signal(int, int, str)
+    chunk = Signal(str)
     succeeded = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, fn, parent=None) -> None:
+    def __init__(self, fn, parent=None, *, wants_chunk: bool = False) -> None:
         super().__init__(parent)
         self._fn = fn
+        self._wants_chunk = bool(wants_chunk)
 
     def run(self) -> None:  # noqa: D401
         try:
-            result = self._fn(lambda done, total, msg="": self.progress.emit(int(done), int(total), str(msg)))
+            progress = lambda done, total, msg="": self.progress.emit(int(done), int(total), str(msg))
+            if self._wants_chunk:
+                result = self._fn(progress, lambda text: self.chunk.emit(str(text)))
+            else:
+                result = self._fn(progress)
             self.succeeded.emit(result)
         except Exception as exc:  # noqa: BLE001 - 由主线程统一展示
             message = str(exc) or exc.__class__.__name__

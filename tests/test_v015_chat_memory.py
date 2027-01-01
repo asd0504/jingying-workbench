@@ -469,10 +469,18 @@ def test_chat_page_send_injects_memory_summary_and_auto_summarizes(qtbot, monkey
                 "characters": ["小林", "阿青"], "relationships": ["同伴"], "timeline": ["旧事件", "来到码头"],
                 "scene": "夜晚码头", "foreshadowing": ["红围巾来历"],
             }, ensure_ascii=False)
+        raise AssertionError("对话请求应走流式接口")
+
+    def fake_stream(provider, messages, **kw):
         captured["chat"].append(messages)
+        on_delta = kw.get("on_delta")
+        if callable(on_delta):
+            on_delta("阿青把红围巾")
+            on_delta("系紧了一些。")
         return "阿青把红围巾系紧了一些。"
 
     monkeypatch.setattr(chat, "send_chat", fake_send)
+    monkeypatch.setattr(chat, "send_chat_stream", fake_stream)
     from app.ui.pages.chat_page import ChatPage
 
     cp = ChatPage()
@@ -513,7 +521,14 @@ def test_chat_page_auto_extract_after_six_messages(qtbot, monkeypatch) -> None:
             return json.dumps([{"category": "character", "content": "阿青右手有旧伤"}], ensure_ascii=False)
         return "好的。"
 
+    def fake_stream(provider, messages, **kw):
+        on_delta = kw.get("on_delta")
+        if callable(on_delta):
+            on_delta("好的。")
+        return "好的。"
+
     monkeypatch.setattr(chat, "send_chat", fake_send)
+    monkeypatch.setattr(chat, "send_chat_stream", fake_stream)
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
     from app.ui.pages.chat_page import ChatPage
 

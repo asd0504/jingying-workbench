@@ -15,7 +15,12 @@ from PySide6.QtCore import QSettings
 def _preserve_user_qsettings():
     """测试期间修改的主题/最近文件/临时目录设置，在会话结束后恢复。"""
     s = QSettings("JingYing", "JingYingWorkbench")
-    saved = {k: s.value(k) for k in ("recentFiles", "tempDir", "sidebarCollapsed")}
+    saved = {
+        k: s.value(k) for k in (
+            "recentFiles", "tempDir", "sidebarCollapsed",
+            "chat/temperature", "chat/max_tokens", "chat/system_prompt", "chat/review_enabled",
+        )
+    }
     try:
         yield
     finally:

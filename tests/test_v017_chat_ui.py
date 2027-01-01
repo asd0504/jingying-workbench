@@ -78,8 +78,11 @@ def test_chat_bubbles_markdown_and_copy(qtbot, monkeypatch) -> None:
 
     widgets = cp.display.message_widgets
     assert [w.role for w in widgets] == ["user", "assistant"]
-    assert widgets[0].copy_btn is None
+    assert widgets[0].copy_btn is not None and widgets[0].edit_btn is not None and widgets[0].delete_btn is not None
     assert widgets[0].text.toPlainText() == "第一行\n第二行"
+    QApplication.clipboard().setText("")
+    widgets[0].copy_btn.click()
+    assert QApplication.clipboard().text() == "第一行\n第二行"
     # 助手消息渲染 Markdown（并保留普通单换行），原始文本仍可由复制按钮取回
     assert widgets[1].copy_btn is not None
     rendered = widgets[1].text.toPlainText()

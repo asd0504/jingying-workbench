@@ -341,6 +341,39 @@ def remove_last_message(session_id: str, role: str | None = None) -> dict:
     raise KeyError(f"会话不存在：{session_id}")
 
 
+def delete_message(session_id: str, index: int) -> dict:
+    """删除指定下标的单条消息；摘要游标按剩余消息数收敛。"""
+    with _LOCK:
+        doc = _load_sessions_doc()
+        for s in doc["sessions"]:
+            if s["id"] == session_id:
+                msgs = s["messages"]
+                idx = int(index)
+                if idx < 0 or idx >= len(msgs):
+                    raise IndexError(f"消息下标越界：{index}")
+                msgs.pop(idx)
+                s["summary"]["cursor"] = min(int(s["summary"].get("cursor") or 0), len(msgs))
+                s["updated_at"] = _now()
+                _save_sessions_doc(doc)
+                return copy.deepcopy(s)
+    raise KeyError(f"会话不存在：{session_id}")
+
+
+def truncate_messages(session_id: str, start_index: int) -> dict:
+    """保留 start_index 之前的消息，删除该下标及之后的全部消息（用于编辑重发/重新生成）。"""
+    with _LOCK:
+        doc = _load_sessions_doc()
+        for s in doc["sessions"]:
+            if s["id"] == session_id:
+                keep = max(0, int(start_index))
+                s["messages"] = s["messages"][:keep]
+                s["summary"]["cursor"] = min(int(s["summary"].get("cursor") or 0), len(s["messages"]))
+                s["updated_at"] = _now()
+                _save_sessions_doc(doc)
+                return copy.deepcopy(s)
+    raise KeyError(f"会话不存在：{session_id}")
+
+
 def update_session_summary(session_id: str, summary: dict) -> dict:
     with _LOCK:
         doc = _load_sessions_doc()
