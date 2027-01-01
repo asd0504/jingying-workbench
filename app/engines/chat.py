@@ -146,17 +146,28 @@ def _extract_reply(resp) -> str:
     return str(content or "").strip()
 
 
-def build_messages(history: Iterable[dict], user_text: str, *, system: str = SYSTEM_PROMPT) -> list[dict]:
+def build_messages(
+    history: Iterable[dict],
+    user_text: str,
+    *,
+    system: str = SYSTEM_PROMPT,
+    history_limit: int = 0,
+) -> list[dict]:
+    """拼装 OpenAI 兼容消息；history_limit>0 时只保留最近 N 条历史（用于长对话控上下文）。"""
     msgs: list[dict] = []
     if system:
         msgs.append({"role": "system", "content": system})
+    items: list[dict] = []
     for item in history or []:
         if not isinstance(item, dict):
             continue
         role = str(item.get("role", "user"))
         content = str(item.get("content", ""))
         if role in ("user", "assistant") and content:
-            msgs.append({"role": role, "content": content})
+            items.append({"role": role, "content": content})
+    if history_limit and history_limit > 0:
+        items = items[-int(history_limit):]
+    msgs.extend(items)
     msgs.append({"role": "user", "content": str(user_text or "")})
     return msgs
 

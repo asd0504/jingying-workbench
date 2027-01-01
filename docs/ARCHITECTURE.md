@@ -855,3 +855,23 @@ tests/test_v060.py             v0.6.0 新增 5 例测试
   - 主窗口 `app/ui/main_window.py` 新增 `go_to_page(title)`，供「去模型部署处理」按导航标题切换页面。
 - **测试**：`tests/test_v014_deploy.py` 15 例（四态检测、标签归一化/已安装匹配、推荐模型标记、`pull_model` 进度/取消/错误、`start_ollama`、命令与诊断文本、部署页清单/确认取消/按钮联动、对话页提示条不弹窗/模型下拉/发送前探测/切换部署页）。
 - **约束**：不随包分发 Ollama 或模型，不静默下载二进制/模型；体积确认后才调用 `/api/pull`；拉取可取消。
+
+## 27. 对话长剧情记忆：会话持久化、滚动摘要与长期记忆库（v0.15.0，2026-12-31）
+
+- **存储 `app/engines/chat_memory.py`**：默认位于 `%LOCALAPPDATA%/JingYing/chat/`（测试/便携可用 `JINGYING_CHAT_DIR` 覆盖），三份 JSON 原子写入：
+  - `sessions.json`：`active_id` + 会话列表；每个会话含 `id/title/created_at/updated_at/messages`（role/content/ts）与 `summary`（`characters/relationships/timeline/scene/foreshadowing/cursor/updated_at`）。磁盘保留完整消息原文，摘要只覆盖 `cursor` 之前的较早消息。
+  - `memories.json`：长期记忆条目（`id/category/content/enabled/source_session_id/source_message_index/created_at/updated_at`），类别 preference/character/world/relationship/plot/fact；同内容去重，停用后再次添加会自动重新启用。
+  - `settings.json`：`memory_enabled`、`auto_summarize`、`auto_extract`、`auto_extract_confirm`、`recent_rounds`（2–50，默认 10）、`summary_step_messages`（2–30，默认 4）、`summary_max_chars`、`memory_max_chars`。
+- **会话接口**：`create_session/list_sessions/get_session/get_active_session/set_active_session/rename_session/delete_session/append_message/remove_last_message/clear_session_messages/update_session_summary/export_session_markdown`；首条用户消息自动生成会话标题；删除最后一条会话会自动补「新对话」；会话读写在 `RLock` 内完成。
+- **长期记忆接口**：`list_memories/add_memory/add_memories/update_memory/delete_memory/clear_memories`；`build_memory_prompt_block` 按类别分组并在 `memory_max_chars` 内截断。
+- **上下文拼装**：`build_context_messages(history, user_text, session, settings)` 在 `memory_enabled` 时把「长期记忆」与「长对话剧情摘要」追加到 system 提示，并调用 `chat.build_messages(..., history_limit=recent_rounds*2)` 只带最近若干轮原文；关闭后不注入记忆/摘要，只保留最近原文与当前输入。
+- **滚动摘要**：`summary_pending_range` 计算 `old_end = max(0, len(messages) - recent_rounds*2)` 与 `pending = old_end - cursor`；`needs_summary` 要求 `memory_enabled & auto_summarize & pending >= summary_step_messages`。`make_summary_messages` 要求模型输出严格 JSON 五字段；`parse_summary_response` 容错解析（支持代码围栏、缺失字段沿用旧摘要、解析失败保留旧摘要并把片段追加到时间线且游标仍前进）；`summarize_session` 调 `chat.send_chat`（temperature=0.2, max_tokens=700）后写回 session，原文不删。
+- **记忆提取**：`make_extract_messages` / `parse_extract_response` / `extract_memory_candidates` 让模型输出最多 6 条候选 `{category, content}`，解析后与已有记忆去重；界面自动提取在第 6/12/18…条消息后触发，默认 `QMessageBox.question` 确认后才写入，也可手动点击「从对话提取记忆」。
+- **界面 `app/ui/pages/chat_page.py`**：
+  - 会话行：`session_combo` + 新建/重命名/删除/导出；`_load_initial_session` 载入活动会话并渲染；启动/切换页面自动持久化，关闭重启可续写。
+  - 记忆行：`memory_toggle`（启用长期记忆）、`summary_toggle`（长对话自动摘要）、`remember_btn`（记住此设定：优先输入框选中文字，否则最近消息）、`extract_btn`（从对话提取记忆）、`memory_btn`（记忆管理对话框）、`memory_status_label`（记忆条数/启用条数/消息数/摘要覆盖数）。
+  - `_on_send` 使用「发送前历史 + 长期记忆 + 当前摘要 + 最近 N 轮」拼装请求；用户消息/助手回复均写入会话；回复完成后经 `QTimer.singleShot(0, _after_reply)` 串行触发自动摘要（`_run_auto_summary`）与自动提取（`_maybe_auto_extract`），避免与 `BaseTaskPage` 单 Worker 冲突；摘要/提取失败只显示状态栏「不影响继续对话」，不弹窗也不污染聊天提示条。
+  - `_on_worker_failed` 按 `_job_kind`（send/models/summary/extract）区分处理；`_on_retry` 会撤回已持久化的失败用户消息避免重复。
+- **对话框 `app/ui/chat_memory_dialog.py`**：`MemoryDialog` 列表勾选启停、类别下拉 + 内容输入新增、删除选中、清空全部（二次确认）、关闭；数据全部来自 `chat_memory`。
+- **测试**：`tests/test_v015_chat_memory.py` 16 例（会话 CRUD/导出/清空、设置钳制、记忆 CRUD/去重/启停/分组截断、摘要范围与触发、摘要提示与容错解析、`summarize_session`、上下文注入与关闭、提取解析与去重、界面恢复会话/会话操作/记住设定与记忆管理/确认写入/发送注入与自动摘要/6 条消息自动提取）；`tests/conftest.py` 新增 `JINGYING_CHAT_DIR` 自动隔离夹具。
+

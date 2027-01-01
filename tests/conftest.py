@@ -28,6 +28,12 @@ def _preserve_user_qsettings():
 
 
 @pytest.fixture(autouse=True)
+def _isolate_chat_data(monkeypatch, tmp_path):
+    """对话记忆/会话数据隔离到临时目录，避免测试写入用户真实应用数据。"""
+    monkeypatch.setenv("JINGYING_CHAT_DIR", str(tmp_path / "chat_data"))
+
+
+@pytest.fixture(autouse=True)
 def _simulate_license_ack(monkeypatch):
     """历史下载用例默认已确认模型许可证；安全审查专项用例不受此 fixture 影响（只测纯函数/UI）。"""
     import app.engines.model_security as ms

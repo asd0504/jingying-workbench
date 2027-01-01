@@ -54,6 +54,8 @@ $argsList = @(
     "--hidden-import", "app.runtime.gpu_profile",
     "--hidden-import", "app.runtime.updater",
     "--hidden-import", "app.engines.chat",
+    "--hidden-import", "app.engines.chat_memory",
+    "--hidden-import", "app.ui.chat_memory_dialog",
     "--hidden-import", "app.engines.deploy",
     "--hidden-import", "app.engines.github_integration",
     "--hidden-import", "app.engines.model_catalog",

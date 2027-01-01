@@ -1,22 +1,28 @@
-"""对话助手页：本地 Ollama 与在线 OpenAI 兼容 API 双模式，带快捷指令、会话历史、模型下拉联动与非阻塞错误提示条。"""
+"""对话助手页：本地 Ollama 与在线 OpenAI 兼容 API 双模式；会话持久化、长对话剧情摘要、长期记忆库与长剧情上下文拼装。"""
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from pathlib import Path
+
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QCheckBox,
     QComboBox,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
 )
 
-from app.engines import chat, deploy
+from app.engines import chat, chat_memory, deploy
 from app.engines.common import CancelledError
 from app.ui.pages.shared import BaseTaskPage, MainCard, header_block, section_label
 
@@ -28,7 +34,13 @@ class ChatPage(BaseTaskPage):
         self.history: list[dict] = []
         self._ollama_state: dict = {}
         self._last_action = "send"
+        self._job_kind = "send"
+        self._last_extract_len = 0
+        self._session: dict = {}
+        self._memory_settings: dict = chat_memory.load_memory_settings()
         self._build_ui()
+        self._load_initial_session()
+        self._sync_memory_controls()
         self._apply_provider("local")
 
     # ---------------- UI ----------------
@@ -39,7 +51,7 @@ class ChatPage(BaseTaskPage):
         outer.addWidget(
             header_block(
                 "对话助手",
-                "本地 Ollama（离线、无需 Key）与在线 OpenAI 兼容 API 双模式；快捷指令可用来推荐模型、解释工作流或写提示词。",
+                "本地 Ollama（离线、无需 Key）与在线 OpenAI 兼容 API 双模式；支持多会话保存、长对话剧情摘要与长期记忆，适合连续剧情与长任务。",
             )[0]
         )
 
@@ -73,6 +85,63 @@ class ChatPage(BaseTaskPage):
         top.addWidget(self.model_combo)
         top.addWidget(self.refresh_models_btn)
         cfg_card.body.addLayout(top)
+
+        # 会话管理行
+        sess_row = QHBoxLayout()
+        sess_row.setSpacing(6)
+        sess_row.addWidget(QLabel("会话"))
+        self.session_combo = QComboBox()
+        self.session_combo.setMinimumWidth(190)
+        self.session_combo.setToolTip("切换已保存的会话；关闭或重启后仍可继续上次对话")
+        self.session_combo.activated.connect(self._on_session_activated)
+        self.new_session_btn = QPushButton("新建")
+        self.new_session_btn.setObjectName("toolBtn")
+        self.new_session_btn.clicked.connect(self._on_new_session)
+        self.rename_session_btn = QPushButton("重命名")
+        self.rename_session_btn.setObjectName("toolBtn")
+        self.rename_session_btn.clicked.connect(self._on_rename_session)
+        self.delete_session_btn = QPushButton("删除")
+        self.delete_session_btn.setObjectName("toolBtn")
+        self.delete_session_btn.clicked.connect(self._on_delete_session)
+        self.export_session_btn = QPushButton("导出")
+        self.export_session_btn.setObjectName("toolBtn")
+        self.export_session_btn.setToolTip("导出当前会话为 Markdown（含剧情摘要与完整对话）")
+        self.export_session_btn.clicked.connect(self._on_export_session)
+        self.memory_btn = QPushButton("记忆管理")
+        self.memory_btn.setObjectName("toolBtn")
+        self.memory_btn.clicked.connect(self._open_memory_dialog)
+        for w in (self.session_combo, self.new_session_btn, self.rename_session_btn, self.delete_session_btn, self.export_session_btn, self.memory_btn):
+            sess_row.addWidget(w)
+        sess_row.addStretch(1)
+        cfg_card.body.addLayout(sess_row)
+
+        # 记忆开关行
+        mem_row = QHBoxLayout()
+        mem_row.setSpacing(8)
+        self.memory_toggle = QCheckBox("启用长期记忆")
+        self.memory_toggle.setToolTip("启用后：把长期记忆库与当前会话的剧情摘要注入对话上下文")
+        self.memory_toggle.toggled.connect(self._on_toggle_memory)
+        self.summary_toggle = QCheckBox("长对话自动摘要")
+        self.summary_toggle.setToolTip("对话超过保留轮数后，自动把较早内容压缩为「人物/关系/时间线/当前场景/伏笔」摘要")
+        self.summary_toggle.toggled.connect(self._on_toggle_summary)
+        self.remember_btn = QPushButton("记住此设定")
+        self.remember_btn.setObjectName("toolBtn")
+        self.remember_btn.setToolTip("把输入框选中文字、或最近一条消息写入长期记忆")
+        self.remember_btn.clicked.connect(self._on_remember_current)
+        self.extract_btn = QPushButton("从对话提取记忆")
+        self.extract_btn.setObjectName("toolBtn")
+        self.extract_btn.clicked.connect(self._on_extract_memories)
+        mem_row.addWidget(self.memory_toggle)
+        mem_row.addWidget(self.summary_toggle)
+        mem_row.addWidget(self.remember_btn)
+        mem_row.addWidget(self.extract_btn)
+        mem_row.addStretch(1)
+        cfg_card.body.addLayout(mem_row)
+
+        self.memory_status_label = QLabel("")
+        self.memory_status_label.setObjectName("hintLabel")
+        self.memory_status_label.setWordWrap(True)
+        cfg_card.body.addWidget(self.memory_status_label)
 
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
@@ -165,7 +234,258 @@ class ChatPage(BaseTaskPage):
         self.progress_bar = self.make_progress_bar()
         outer.addWidget(self.progress_bar)
         outer.addLayout(self.make_status_area())
-        self._set_status("本地模式：安装并启动 Ollama 后可直接对话；在线模式请在「API 与 MCP」配置 Key。")
+        self._set_status("本地模式：安装并启动 Ollama 后可直接对话；会话与长期记忆均保存在本机。")
+
+    # ---------------- 会话管理 ----------------
+    def _load_initial_session(self) -> None:
+        self._session = chat_memory.ensure_active_session()
+        self._load_history_from_session()
+
+    def _load_history_from_session(self) -> None:
+        self.history = [{"role": m["role"], "content": m["content"]} for m in (self._session.get("messages") or [])]
+        self._refresh_sessions_combo(self._session.get("id"))
+        self._render()
+        self._update_memory_status()
+
+    def _refresh_sessions_combo(self, select_id: str | None = None) -> None:
+        sessions = chat_memory.list_sessions()
+        target = select_id or self._session.get("id", "")
+        self.session_combo.blockSignals(True)
+        self.session_combo.clear()
+        for s in sessions:
+            self.session_combo.addItem(s.get("title") or "新对话", s["id"])
+            idx = self.session_combo.count() - 1
+            self.session_combo.setItemData(
+                idx, f"{s['message_count']} 条消息 · 更新于 {s.get('updated_at', '')}", Qt.ItemDataRole.ToolTipRole
+            )
+        idx = self.session_combo.findData(target)
+        if idx < 0 and self.session_combo.count() > 0:
+            idx = 0
+        if idx >= 0:
+            self.session_combo.setCurrentIndex(idx)
+        self.session_combo.blockSignals(False)
+
+    def _on_session_activated(self, index: int) -> None:
+        sid = self.session_combo.itemData(index)
+        if not sid or sid == self._session.get("id"):
+            return
+        if self._busy:
+            self._refresh_sessions_combo(self._session.get("id"))
+            self._set_status("当前有任务进行中，完成或取消后再切换会话。")
+            return
+        try:
+            chat_memory.set_active_session(sid)
+            self._session = chat_memory.get_session(sid)
+        except Exception as exc:  # noqa: BLE001
+            self._set_status(f"切换会话失败：{exc}")
+            return
+        self._hide_banner()
+        self._load_history_from_session()
+        self._set_status(f"已切换到会话：{self._session.get('title', '新对话')}")
+
+    def switch_to_session(self, session_id: str) -> bool:
+        """按会话 id 切换（供测试/程序调用）；成功返回 True。"""
+        if self._busy:
+            return False
+        if not chat_memory.set_active_session(session_id):
+            return False
+        self._session = chat_memory.get_session(session_id)
+        self._hide_banner()
+        self._load_history_from_session()
+        return True
+
+    def _on_new_session(self) -> None:
+        if self._busy:
+            return
+        self._session = chat_memory.create_session("新对话")
+        self._hide_banner()
+        self._load_history_from_session()
+        self._set_status("已新建会话。")
+
+    def rename_current_session(self, title: str) -> bool:
+        if self._busy or not self._session:
+            return False
+        try:
+            self._session = chat_memory.rename_session(self._session["id"], title)
+        except Exception as exc:  # noqa: BLE001
+            self._set_status(f"重命名失败：{exc}")
+            return False
+        self._refresh_sessions_combo(self._session["id"])
+        self._set_status(f"会话已重命名为：{self._session['title']}")
+        return True
+
+    def _on_rename_session(self) -> None:
+        if self._busy:
+            return
+        title, ok = QInputDialog.getText(self, "重命名会话", "新的会话标题：", text=self._session.get("title", ""))
+        if ok and title.strip():
+            self.rename_current_session(title)
+
+    def delete_current_session(self, confirm: bool = True) -> bool:
+        if self._busy or not self._session:
+            return False
+        if confirm:
+            ans = QMessageBox.question(
+                self, "删除会话", f"确定删除会话「{self._session.get('title', '新对话')}」吗？该会话的完整对话与摘要将被删除。",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return False
+        self._session = chat_memory.delete_session(self._session["id"])
+        self._hide_banner()
+        self._load_history_from_session()
+        self._set_status("会话已删除。")
+        return True
+
+    def _on_delete_session(self) -> None:
+        self.delete_current_session(confirm=True)
+
+    def export_current_session(self, path: str) -> bool:
+        if not self._session:
+            return False
+        try:
+            text = chat_memory.export_session_markdown(self._session["id"])
+            Path(path).write_text(text, encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001
+            self._set_status(f"导出失败：{exc}")
+            return False
+        self._set_status(f"已导出会话到：{path}")
+        return True
+
+    def _on_export_session(self) -> None:
+        if not self._session:
+            return
+        default_name = "".join(ch for ch in (self._session.get("title") or "对话") if ch not in '\\/:*?"<>|')[:30] or "对话"
+        path, _ = QFileDialog.getSaveFileName(self, "导出会话", default_name + ".md", "Markdown (*.md);;文本 (*.txt)")
+        if path:
+            self.export_current_session(path)
+
+    # ---------------- 记忆开关与管理 ----------------
+    def _sync_memory_controls(self) -> None:
+        self._memory_settings = chat_memory.load_memory_settings()
+        self.memory_toggle.blockSignals(True)
+        self.summary_toggle.blockSignals(True)
+        self.memory_toggle.setChecked(bool(self._memory_settings.get("memory_enabled", True)))
+        self.summary_toggle.setChecked(bool(self._memory_settings.get("auto_summarize", True)))
+        self.memory_toggle.blockSignals(False)
+        self.summary_toggle.blockSignals(False)
+        self._update_memory_status()
+
+    def _update_memory_status(self) -> None:
+        st = self._memory_settings or chat_memory.load_memory_settings()
+        mems = chat_memory.list_memories()
+        enabled = sum(1 for m in mems if m.get("enabled", True))
+        msgs = len(self.history or [])
+        summary = chat_memory.normalize_summary((self._session or {}).get("summary"))
+        cursor = int(summary.get("cursor") or 0)
+        self.memory_status_label.setText(
+            f"长期记忆：{len(mems)} 条（启用 {enabled} 条） · 当前会话：{msgs} 条消息 · "
+            f"摘要已覆盖 {cursor} 条较早消息（保留最近 {int(st.get('recent_rounds', 10))} 轮原文；原文完整保存在本机）"
+        )
+
+    def _on_toggle_memory(self, checked: bool) -> None:
+        self._memory_settings = chat_memory.save_memory_settings(memory_enabled=bool(checked))
+        self._update_memory_status()
+        self._set_status("已启用长期记忆：后续对话会带上长期记忆与剧情摘要。" if checked else "已停用长期记忆：后续对话不再注入长期记忆与摘要。")
+
+    def _on_toggle_summary(self, checked: bool) -> None:
+        self._memory_settings = chat_memory.save_memory_settings(auto_summarize=bool(checked))
+        self._update_memory_status()
+        self._set_status("已开启长对话自动摘要。" if checked else "已关闭长对话自动摘要（已有摘要仍会保留，原文不删）。")
+
+    def _open_memory_dialog(self) -> None:
+        from app.ui.chat_memory_dialog import MemoryDialog
+
+        dlg = MemoryDialog(self)
+        dlg.exec()
+        self._update_memory_status()
+
+    def _on_remember_current(self) -> None:
+        text = ""
+        # 优先取输入框中选中的文字
+        try:
+            text = self.input_edit.textCursor().selectedText().replace("\u2029", "\n").strip()
+        except Exception:  # noqa: BLE001
+            text = ""
+        if not text and self.history:
+            text = str(self.history[-1].get("content") or "").strip()
+        if not text:
+            text = self.input_edit.toPlainText().strip()
+        if not text:
+            self._set_status("暂无可记住的内容：请先选中文字或发送一条消息。")
+            return
+        try:
+            item = chat_memory.add_memory(
+                text[:500], "plot",
+                source_session_id=(self._session or {}).get("id", ""),
+                source_message_index=max(0, len(self.history) - 1) if self.history else None,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._set_status(f"写入长期记忆失败：{exc}")
+            return
+        self._update_memory_status()
+        self._set_status(f"已写入长期记忆（剧情）：{item['content'][:40]}{'…' if len(item['content']) > 40 else ''}")
+
+    def _handle_memory_candidates(self, candidates: list[dict], *, confirm: bool = True) -> int:
+        if not candidates:
+            self._set_status("没有提取到新的长期记忆。")
+            return 0
+        if confirm:
+            lines = "\n".join(
+                f"· [{chat_memory.MEMORY_CATEGORIES.get(c.get('category', 'fact'), '事实')}] {c.get('content', '')}"
+                for c in candidates[:8]
+            )
+            ans = QMessageBox.question(
+                self, "写入长期记忆",
+                f"从对话中提取到 {len(candidates)} 条候选记忆：\n\n{lines}\n\n是否写入长期记忆？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                self._set_status(f"已忽略 {len(candidates)} 条候选记忆（未写入）。")
+                return 0
+        before = {m["id"] for m in chat_memory.list_memories()}
+        added_items = chat_memory.add_memories(candidates)
+        new_count = len({m["id"] for m in added_items} - before)
+        self._update_memory_status()
+        if new_count <= 0:
+            self._set_status("没有提取到新的长期记忆（候选均已存在）。")
+            return 0
+        self._set_status(f"已写入 {new_count} 条长期记忆。")
+        return new_count
+
+    def extract_memories_async(self, *, confirm: bool = True) -> bool:
+        if self._busy:
+            return False
+        if self.provider == "local":
+            st = chat.ollama_status(timeout=0.25)
+            if not st.get("running") or not st.get("models"):
+                self._set_status("提取记忆需要可用的本地模型：请先安装/启动 Ollama 并拉取模型，或切换到在线 API。")
+                return False
+        if not self.history:
+            self._set_status("当前会话还没有对话内容可提取。")
+            return False
+        history = [dict(m) for m in self.history]
+        provider = self.provider
+        base = self.base_edit.text().strip()
+        model = self.model_combo.currentText().strip()
+        self._job_kind = "extract"
+
+        def job(progress, cancel):
+            progress(0, 0, "正在从对话中提取候选长期记忆…")
+            return chat_memory.extract_memory_candidates(
+                provider, history, base_url=base, model=model, api_key=getattr(self, "_inline_key", "")
+            )
+
+        def done(candidates):
+            self._handle_memory_candidates(candidates, confirm=confirm)
+
+        self.start_job(job, done)
+        return True
+
+    def _on_extract_memories(self) -> None:
+        self.extract_memories_async(confirm=True)
 
     # ---------------- 提示条 ----------------
     def _set_banner(self, message: str, *, show_retry: bool = False) -> None:
@@ -254,6 +574,7 @@ class ChatPage(BaseTaskPage):
                 f"在线模式复用「API 与 MCP」的 Key：{mask_api_key(get_api_key())}；修改 Base URL / 模型只影响本页对话。"
             )
             self._hide_banner()
+        self._update_memory_status()
         self._set_status(f"已切换到 {chat.provider_info(self.provider)['name']}。")
 
     def _save_current(self) -> None:
@@ -281,7 +602,14 @@ class ChatPage(BaseTaskPage):
             return
         self.history.clear()
         self.display.clear()
+        if self._session:
+            try:
+                self._session = chat_memory.clear_session_messages(self._session["id"])
+            except Exception:  # noqa: BLE001
+                pass
+            self._refresh_sessions_combo(self._session.get("id"))
         self._hide_banner()
+        self._update_memory_status()
         self._set_status("对话已清空。")
 
     def _on_refresh_models(self) -> None:
@@ -291,6 +619,7 @@ class ChatPage(BaseTaskPage):
         base = self.base_edit.text().strip()
         model = self.model_combo.currentText().strip()
         self._last_action = "models"
+        self._job_kind = "models"
 
         def job(progress, cancel):
             progress(0, 0, "正在读取模型列表…")
@@ -319,6 +648,7 @@ class ChatPage(BaseTaskPage):
         if not text:
             return
         self._last_action = "send"
+        self._job_kind = "send"
         provider = self.provider
         base = self.base_edit.text().strip()
         model = self.model_combo.currentText().strip() or chat.load_chat_settings(provider)["model"]
@@ -345,7 +675,6 @@ class ChatPage(BaseTaskPage):
                 msg = f"模型 {model} 尚未在本地安装：请到「模型部署」页拉取，或从右上角模型下拉框选择已安装模型（{'、'.join(models[:4])}）。"
                 self._set_banner(msg, show_retry=False)
                 self._set_status(f"对话未发送：模型 {model} 未安装。")
-                # 刷新下拉为已安装模型，避免继续用不存在的模型
                 self.model_combo.blockSignals(True)
                 self.model_combo.clear()
                 for m in models:
@@ -356,11 +685,23 @@ class ChatPage(BaseTaskPage):
 
         self._hide_banner()
         self._save_current()
-        messages = chat.build_messages(self.history, text)
+        # 关键：拼装上下文时使用「发送前的历史」+ 长期记忆 + 当前会话剧情摘要 + 最近 N 轮原文
+        base_history = [dict(m) for m in self.history]
+        self._memory_settings = chat_memory.load_memory_settings()
+        messages = chat_memory.build_context_messages(
+            base_history, text, session=self._session, settings=self._memory_settings
+        )
+
         self.history.append({"role": "user", "content": text})
+        try:
+            self._session = chat_memory.append_message(self._session["id"], "user", text)
+            self._refresh_sessions_combo(self._session["id"])
+        except Exception as exc:  # noqa: BLE001
+            self._set_status(f"保存会话失败：{exc}")
         self._render()
         self.display.appendPlainText("\n\n助手：\n正在思考…")
         self.input_edit.clear()
+        sid = self._session["id"]
 
         def job(progress, cancel):
             progress(0, 0, "正在请求模型…")
@@ -376,23 +717,101 @@ class ChatPage(BaseTaskPage):
             return reply
 
         def done(reply: str) -> None:
-            self.history.append({"role": "assistant", "content": reply or "（模型返回空内容）"})
+            content = reply or "（模型返回空内容）"
+            self.history.append({"role": "assistant", "content": content})
+            try:
+                self._session = chat_memory.append_message(sid, "assistant", content)
+                self._refresh_sessions_combo(sid)
+            except Exception as exc:  # noqa: BLE001
+                self._set_status(f"保存会话失败：{exc}")
             self._render()
+            self._update_memory_status()
             self._set_status("回复完成。")
+            # 等当前 Worker 的 finished 信号处理完，再串行启动自动摘要/记忆提取
+            QTimer.singleShot(0, self._after_reply)
 
         self.start_job(job, done)
 
+    def _after_reply(self) -> None:
+        if not self._session:
+            return
+        try:
+            self._session = chat_memory.get_session(self._session["id"])
+        except Exception:  # noqa: BLE001
+            return
+        self._memory_settings = chat_memory.load_memory_settings()
+        self._update_memory_status()
+        if self._busy:
+            return
+        if chat_memory.needs_summary(self._session, self._memory_settings):
+            self._run_auto_summary()
+            return
+        QTimer.singleShot(0, self._maybe_auto_extract)
+
+    def _run_auto_summary(self) -> None:
+        if self._busy or not self._session:
+            return
+        sid = self._session["id"]
+        provider = self.provider
+        base = self.base_edit.text().strip()
+        model = self.model_combo.currentText().strip()
+        self._job_kind = "summary"
+
+        def job(progress, cancel):
+            progress(0, 0, "长对话较长，正在整理剧情摘要（人物/关系/时间线/场景/伏笔）…")
+            return chat_memory.summarize_session(
+                sid, provider, base_url=base, model=model, api_key=getattr(self, "_inline_key", "")
+            )
+
+        def done(res):
+            if isinstance(res, dict) and isinstance(res.get("session"), dict):
+                self._session = res["session"]
+            self._update_memory_status()
+            if isinstance(res, dict) and not res.get("skipped"):
+                self._set_status("已自动压缩较早对话为剧情摘要（原文仍完整保留在本地）。")
+            QTimer.singleShot(0, self._maybe_auto_extract)
+
+        self.start_job(job, done)
+
+    def _maybe_auto_extract(self) -> None:
+        if self._busy:
+            return
+        self._memory_settings = chat_memory.load_memory_settings()
+        st = self._memory_settings
+        if not (st.get("memory_enabled", True) and st.get("auto_extract", True)):
+            return
+        n = len(self.history)
+        if n < 6 or n % 6 != 0:
+            return
+        if self._last_extract_len == n:
+            return
+        self._last_extract_len = n
+        self.extract_memories_async(confirm=bool(st.get("auto_extract_confirm", True)))
+
     def _on_worker_failed(self, message: str) -> None:
-        # 覆盖基类：不弹阻塞 QMessageBox，改用页面内提示条
+        # 覆盖基类：不弹阻塞 QMessageBox，改用页面内提示条/状态栏
+        kind = self._job_kind
         self._set_busy(False)
         self._pending_success = None
-        if self._last_action == "send" and self.history and self.history[-1].get("role") == "user":
-            # 保留用户消息在输入区上方，移除“正在思考”占位显示
-            self._render()
         msg = str(message or "")
+        if kind in ("summary", "extract"):
+            label = "摘要整理" if kind == "summary" else "记忆提取"
+            self._set_status(f"{label}失败：{msg}（不影响继续对话）")
+            self._job_kind = "send"
+            if kind == "summary":
+                QTimer.singleShot(0, self._maybe_auto_extract)
+            return
+        self._job_kind = "send"
+        if self._last_action == "send" and self.history and self.history[-1].get("role") == "user":
+            # 保留用户消息，移除“正在思考”占位显示
+            self._render()
         if "取消" in msg:
             self._set_banner("请求已取消。", show_retry=True)
             self._set_status("已取消。")
+            return
+        if kind == "models":
+            self._set_banner(f"刷新模型列表失败：{msg}。请检查服务状态后重试。", show_retry=True)
+            self._set_status(f"刷新失败：{msg}")
             return
         if self.provider == "local":
             low = msg.lower()
@@ -401,7 +820,9 @@ class ChatPage(BaseTaskPage):
                     "无法连接本地 Ollama 服务（服务可能未启动或被拒绝连接）。"
                     "请到「模型部署」页检查 Ollama 状态并点击「启动服务」，或改用在线 API。"
                 )
-            elif any(k in low for k in ("404", "not found", "model", "模型")) and ("not found" in low or "未找到" in low or "does not exist" in low or "try pulling" in low):
+            elif any(k in low for k in ("404", "not found", "model", "模型")) and (
+                "not found" in low or "未找到" in low or "does not exist" in low or "try pulling" in low
+            ):
                 hint = f"本地 Ollama 没有找到所选模型：请到「模型部署」页拉取模型，或从模型下拉框选择已安装模型。（{msg}）"
             else:
                 hint = f"本地对话失败：{msg}。可到「模型部署」页检查 Ollama 状态与模型列表，或改用在线 API。"
@@ -417,10 +838,17 @@ class ChatPage(BaseTaskPage):
         if self._last_action == "models":
             self._on_refresh_models()
             return
-        # 若上次发送已把用户消息放进历史且输入框为空，取回再发一次
+        # 若上次发送已把用户消息放进历史且输入框为空，取回再发一次（同时撤回已持久化的该条用户消息，避免重复）
         if not self.input_edit.toPlainText().strip() and self.history and self.history[-1].get("role") == "user":
             text = str(self.history.pop().get("content", ""))
             self._render()
+            if self._session and (self._session.get("messages") or [])[-1:]:
+                if self._session["messages"][-1].get("role") == "user":
+                    try:
+                        self._session = chat_memory.remove_last_message(self._session["id"], "user")
+                        self._refresh_sessions_combo(self._session["id"])
+                    except Exception:  # noqa: BLE001
+                        pass
             self.input_edit.setPlainText(text)
         self._on_send()
 
@@ -439,6 +867,14 @@ class ChatPage(BaseTaskPage):
 
     def on_page_shown(self) -> None:
         self._apply_provider(self.provider, preserve=True)
+        # 重新载入会话列表与最近状态，确保其他入口修改长期记忆后界面同步
+        if self._session:
+            try:
+                self._session = chat_memory.get_session(self._session["id"])
+            except Exception:  # noqa: BLE001
+                pass
+            self._refresh_sessions_combo(self._session.get("id"))
+            self._update_memory_status()
 
 
 __all__ = ["ChatPage"]
