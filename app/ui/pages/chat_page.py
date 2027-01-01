@@ -1,17 +1,25 @@
-"""对话助手页：本地 Ollama 与在线 OpenAI 兼容 API 双模式；会话持久化、长对话剧情摘要、长期记忆库与长剧情上下文拼装。"""
+"""对话助手页：本地 Ollama 与在线 OpenAI 兼容 API 双模式；会话持久化、长对话剧情摘要、长期记忆库与长剧情上下文拼装。
+
+v0.17.0：聊天区参考豆包——消息气泡、助手 Markdown、复制按钮、空状态快捷卡片、
+底部圆角输入区（Enter 发送 / Shift+Enter 换行，Ctrl+Enter 可改键快捷键保留），
+以及右上角「设置/记忆」折叠面板。
+"""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer
+from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
     QFileDialog,
     QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -19,12 +27,361 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QTextBrowser,
     QVBoxLayout,
+    QWidget,
 )
 
 from app.engines import chat, chat_memory, deploy
 from app.engines.common import CancelledError
-from app.ui.pages.shared import BaseTaskPage, MainCard, header_block, section_label
+from app.ui.pages.shared import BaseTaskPage, MainCard
+from app.ui.theme import current_palette
+
+
+class MessageText(QTextBrowser):
+    """消息正文控件：助手消息支持 Markdown，用户消息按纯文本自动贴合宽度；高度随内容自适应。"""
+
+    def __init__(self, *, markdown: bool, parent=None) -> None:
+        super().__init__(parent)
+        self._markdown = markdown
+        self._user_mode = not markdown
+        self._max_width = 640
+        self._syncing = False
+        self.setObjectName("chatMessageText")
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setReadOnly(True)
+        self.setOpenExternalLinks(True)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setStyleSheet("QTextBrowser#chatMessageText { background: transparent; border: none; }")
+        self.document().setDocumentMargin(0)
+        self.document().documentLayout().documentSizeChanged.connect(self._sync_height)
+        self.apply_theme_palette()
+
+    def set_content(self, text: str, *, max_width: int | None = None) -> None:
+        if max_width is not None:
+            self._max_width = max(160, int(max_width))
+        if self._markdown:
+            self.setMarkdown(self._prepare_markdown(text))
+        else:
+            self.setPlainText(text)
+        self._sync_height()
+
+    @staticmethod
+    def _prepare_markdown(text: str) -> str:
+        """保留单换行：CommonMark 会把普通换行折叠成空格，这里为普通行补两个空格强制换行。"""
+        lines = str(text or "").split("\n")
+        out: list[str] = []
+        in_code = False
+        for line in lines:
+            if line.lstrip().startswith("```"):
+                in_code = not in_code
+                out.append(line)
+                continue
+            if in_code or not line.strip() or "|" in line:
+                out.append(line)
+                continue
+            out.append(line + "  ")
+        return "\n".join(out)
+
+    def set_max_width(self, width: int) -> None:
+        self._max_width = max(160, int(width))
+        if self._user_mode:
+            self._sync_height()
+
+    def apply_theme_palette(self, pal: dict | None = None) -> None:
+        colors = pal or current_palette()
+        p = self.palette()
+        text = QColor(colors.get("text", "#1f2937"))
+        p.setColor(QPalette.ColorRole.Text, text)
+        p.setColor(QPalette.ColorRole.WindowText, text)
+        p.setColor(QPalette.ColorRole.Link, QColor(colors.get("primary", "#2563eb")))
+        p.setColor(QPalette.ColorRole.Base, QColor(0, 0, 0, 0))
+        p.setColor(QPalette.ColorRole.Window, QColor(0, 0, 0, 0))
+        self.setPalette(p)
+        self.viewport().setPalette(p)
+
+    def _sync_height(self) -> None:
+        if self._syncing:
+            return
+        self._syncing = True
+        try:
+            doc = self.document()
+            if self._user_mode:
+                doc.setTextWidth(-1)
+                ideal = float(doc.idealWidth())
+                target = max(36.0, min(float(self._max_width), ideal + 2.0))
+                self.setFixedWidth(int(target))
+                doc.setTextWidth(target)
+                self.setFixedHeight(max(18, int(doc.size().height()) + 2))
+            else:
+                width = self.viewport().width()
+                if width <= 0:
+                    width = self.width()
+                if width <= 0:
+                    width = min(self._max_width, 560)
+                doc.setTextWidth(width)
+                self.setFixedHeight(max(18, int(doc.size().height()) + 2))
+        finally:
+            self._syncing = False
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if not self._user_mode:
+            self._sync_height()
+
+
+class ChatBubble(QWidget):
+    """单条聊天气泡：用户右对齐、助手左对齐带头像与复制按钮。"""
+
+    def __init__(self, role: str, content: str, *, thinking: bool = False, parent=None) -> None:
+        super().__init__(parent)
+        self.role = "user" if role == "user" else "assistant"
+        self.content = content
+        self.thinking = thinking
+        self._max_width = 700
+        self.text: MessageText | None = None
+        self.copy_btn: QPushButton | None = None
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(8)
+
+        if self.role == "user":
+            outer.addStretch(1)
+            frame = QFrame()
+            frame.setObjectName("chatUserBubble")
+            frame.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+            lay = QVBoxLayout(frame)
+            lay.setContentsMargins(12, 9, 12, 9)
+            lay.setSpacing(0)
+            self.text = MessageText(markdown=False, parent=frame)
+            self.text.set_content(content, max_width=max(120, self._max_width - 26))
+            lay.addWidget(self.text)
+            self._frame = frame
+            outer.addWidget(frame, 0)
+            return
+
+        avatar = QLabel("净", self)
+        avatar.setObjectName("chatAvatar")
+        avatar.setFixedSize(28, 28)
+        avatar.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        avatar.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        outer.addWidget(avatar, 0, Qt.AlignmentFlag.AlignTop)
+
+        wrap = QWidget(self)
+        wrap.setObjectName("chatAssistantWrap")
+        wrap.setMaximumWidth(self._max_width)
+        wl = QVBoxLayout(wrap)
+        wl.setContentsMargins(0, 0, 0, 0)
+        wl.setSpacing(4)
+
+        if thinking:
+            frame = QFrame(wrap)
+            frame.setObjectName("chatThinkingBubble")
+            fl = QHBoxLayout(frame)
+            fl.setContentsMargins(12, 9, 12, 9)
+            fl.setSpacing(0)
+            label = QLabel(content or "正在思考…", frame)
+            label.setObjectName("chatThinkingLabel")
+            fl.addWidget(label)
+            wl.addWidget(frame, 0, Qt.AlignmentFlag.AlignLeft)
+        else:
+            sender = QLabel("净影助手", wrap)
+            sender.setObjectName("chatSender")
+            wl.addWidget(sender)
+            frame = QFrame(wrap)
+            frame.setObjectName("chatAssistantBubble")
+            fl = QVBoxLayout(frame)
+            fl.setContentsMargins(0, 0, 0, 0)
+            fl.setSpacing(0)
+            self.text = MessageText(markdown=True, parent=frame)
+            self.text.set_content(content, max_width=self._max_width)
+            fl.addWidget(self.text)
+            wl.addWidget(frame)
+            self.copy_btn = QPushButton("复制", wrap)
+            self.copy_btn.setObjectName("chatCopyBtn")
+            self.copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.copy_btn.setToolTip("复制助手回复的 Markdown 原文")
+            self.copy_btn.clicked.connect(self._copy_content)
+            row = QHBoxLayout()
+            row.setContentsMargins(0, 0, 0, 0)
+            row.setSpacing(0)
+            row.addWidget(self.copy_btn)
+            row.addStretch(1)
+            wl.addLayout(row)
+        self._wrap = wrap
+        outer.addWidget(wrap, 1)
+
+    def set_max_width(self, width: int) -> None:
+        outer_max = max(320, int(width))
+        if self.role == "user":
+            # 用户气泡右对齐，最宽约占内容区的 72%，短消息贴合文字宽度
+            self._max_width = max(260, int(outer_max * 0.72))
+            self._frame.setMaximumWidth(self._max_width)
+            if self.text is not None:
+                self.text.set_max_width(self._max_width - 26)
+        else:
+            # 助手正文左对齐，铺满内容区（头像右侧全部可用宽度）
+            self._max_width = outer_max
+            self._wrap.setMaximumWidth(self._max_width)
+            if self.text is not None:
+                self.text.set_max_width(self._max_width)
+
+    def _copy_content(self) -> None:
+        QApplication.clipboard().setText(self.content)
+        if self.copy_btn is not None:
+            try:
+                self.copy_btn.setText("已复制")
+                QTimer.singleShot(1500, self._restore_copy_label)
+            except RuntimeError:
+                pass
+
+    def _restore_copy_label(self) -> None:
+        if self.copy_btn is not None:
+            try:
+                self.copy_btn.setText("复制")
+            except RuntimeError:
+                pass
+
+    def refresh_theme(self) -> None:
+        if self.text is not None:
+            self.text.apply_theme_palette()
+
+
+class ChatMessageList(QScrollArea):
+    """可滚动消息列表，兼容旧版 display.toPlainText()/clear()/verticalScrollBar() 访问方式。"""
+
+    def __init__(self, quick_prompts, on_quick, parent=None) -> None:
+        super().__init__(parent)
+        self.setObjectName("chatMessageList")
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.viewport().setObjectName("chatMessageViewport")
+        self._raw_messages: list[dict] = []
+        self._thinking = False
+        self.message_widgets: list[ChatBubble] = []
+        self._container = QWidget()
+        self._container.setObjectName("chatMessageContainer")
+        self._layout = QVBoxLayout(self._container)
+        self._layout.setContentsMargins(16, 14, 16, 14)
+        self._layout.setSpacing(12)
+        self._empty, self.quick_buttons = self._build_empty(quick_prompts, on_quick)
+        self._layout.addWidget(self._empty, 1)
+        self._layout.addStretch(1)
+        self.setWidget(self._container)
+
+    def _build_empty(self, quick_prompts, on_quick) -> tuple[QWidget, list[QPushButton]]:
+        box = QWidget()
+        box.setObjectName("chatEmpty")
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(8, 8, 8, 8)
+        lay.setSpacing(8)
+        lay.addStretch(1)
+        title = QLabel("有什么可以帮你？", box)
+        title.setObjectName("chatEmptyTitle")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sub = QLabel("本地 Ollama / 在线 API · 支持长对话记忆与剧情摘要", box)
+        sub.setObjectName("chatEmptySub")
+        sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(title, 0, Qt.AlignmentFlag.AlignHCenter)
+        lay.addWidget(sub, 0, Qt.AlignmentFlag.AlignHCenter)
+        lay.addSpacing(10)
+        card_wrap = QWidget(box)
+        card_wrap.setMaximumWidth(600)
+        grid = QGridLayout(card_wrap)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(10)
+        quick_buttons: list[QPushButton] = []
+        for i, (label, prompt) in enumerate(quick_prompts):
+            btn = QPushButton(label, card_wrap)
+            btn.setObjectName("chatQuickCard")
+            btn.setToolTip(prompt)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setMinimumHeight(46)
+            btn.clicked.connect(lambda checked=False, p=prompt: on_quick(p))
+            grid.addWidget(btn, i // 2, i % 2)
+            quick_buttons.append(btn)
+        lay.addWidget(card_wrap, 0, Qt.AlignmentFlag.AlignHCenter)
+        lay.addStretch(1)
+        return box, quick_buttons
+
+    def _max_bubble_width(self) -> int:
+        vw = self.viewport().width()
+        if vw <= 0:
+            vw = 800
+        # 扣掉消息列表左右 16px 内边距，作为整行内容区可用宽度
+        return max(300, vw - 32)
+
+    def render_messages(self, history: list[dict], *, thinking: bool = False) -> None:
+        for w in self.message_widgets:
+            self._layout.removeWidget(w)
+            w.deleteLater()
+        self.message_widgets = []
+        self._raw_messages = [
+            {"role": "user" if m.get("role") == "user" else "assistant", "content": str(m.get("content", "") or "")}
+            for m in (history or [])
+        ]
+        self._thinking = bool(thinking)
+        has_content = bool(self._raw_messages) or self._thinking
+        last = self._layout.count() - 1
+        if has_content:
+            self._empty.setVisible(False)
+            self._layout.setStretch(0, 0)
+            self._layout.setStretch(last, 1)
+            pos = last
+            max_w = self._max_bubble_width()
+            for item in self._raw_messages:
+                bubble = ChatBubble(item["role"], item["content"], parent=self._container)
+                bubble.set_max_width(max_w)
+                self._layout.insertWidget(pos, bubble)
+                pos += 1
+                self.message_widgets.append(bubble)
+            if self._thinking:
+                bubble = ChatBubble("assistant", "正在思考…", thinking=True, parent=self._container)
+                bubble.set_max_width(max_w)
+                self._layout.insertWidget(pos, bubble)
+                self.message_widgets.append(bubble)
+        else:
+            self._empty.setVisible(True)
+            self._layout.setStretch(0, 1)
+            self._layout.setStretch(last, 0)
+        QTimer.singleShot(0, self.scroll_to_bottom)
+
+    def refresh_theme(self) -> None:
+        for b in self.message_widgets:
+            b.refresh_theme()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        mw = self._max_bubble_width()
+        for b in self.message_widgets:
+            b.set_max_width(mw)
+
+    def scroll_to_bottom(self) -> None:
+        # 气泡高度是 Markdown/QTextDocument 排版后异步确定的：先排空布局事件，
+        # 再读取滚动条范围，确保紧跟着布局变化也能准确滚到最新消息。
+        for _ in range(2):
+            QApplication.processEvents(QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+        bar = self.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
+    def toPlainText(self) -> str:
+        parts: list[str] = []
+        for item in self._raw_messages:
+            who = "你" if item.get("role") == "user" else "助手"
+            parts.append(f"{who}：\n{item.get('content', '')}")
+        if self._thinking:
+            parts.append("助手：\n正在思考…")
+        return "\n\n".join(parts)
+
+    def clear(self) -> None:
+        self.render_messages([])
 
 
 class ChatPage(BaseTaskPage):
@@ -47,18 +404,51 @@ class ChatPage(BaseTaskPage):
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(22, 14, 22, 12)
-        outer.setSpacing(10)
-        outer.addWidget(
-            header_block(
-                "对话助手",
-                "本地 Ollama（离线、无需 Key）与在线 OpenAI 兼容 API 双模式；支持多会话保存、长对话剧情摘要与长期记忆，适合连续剧情与长任务。",
-            )[0]
-        )
+        outer.setSpacing(8)
 
-        # 顶部配置卡
-        cfg_card = MainCard()
-        top = QHBoxLayout()
+        # 顶部精简栏：会话切换 / 新建对话 / 当前模型胶囊 / 记忆开关 / 设置折叠入口
+        topbar = QFrame()
+        topbar.setObjectName("chatTopBar")
+        top = QHBoxLayout(topbar)
+        top.setContentsMargins(4, 2, 4, 2)
         top.setSpacing(8)
+        self.session_combo = QComboBox()
+        self.session_combo.setMinimumWidth(150)
+        self.session_combo.setMaximumWidth(300)
+        self.session_combo.setToolTip("切换已保存的会话；关闭或重启后仍可继续上次对话")
+        self.session_combo.activated.connect(self._on_session_activated)
+        self.new_session_btn = QPushButton("新建对话")
+        self.new_session_btn.setObjectName("toolBtn")
+        self.new_session_btn.setToolTip("新建一个对话会话")
+        self.new_session_btn.clicked.connect(self._on_new_session)
+        top.addWidget(self.session_combo)
+        top.addWidget(self.new_session_btn)
+        top.addStretch(1)
+        self.model_pill = QLabel("本地 · 未选择模型")
+        self.model_pill.setObjectName("chatModelPill")
+        self.model_pill.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        top.addWidget(self.model_pill)
+        self.memory_toggle = QCheckBox("长期记忆")
+        self.memory_toggle.setToolTip("启用后：把长期记忆库与当前会话的剧情摘要注入对话上下文")
+        self.memory_toggle.toggled.connect(self._on_toggle_memory)
+        top.addWidget(self.memory_toggle)
+        self.settings_toggle_btn = QPushButton("设置/记忆")
+        self.settings_toggle_btn.setObjectName("toolBtn")
+        self.settings_toggle_btn.setCheckable(True)
+        self.settings_toggle_btn.setToolTip("展开/收起模型、Base URL、会话管理与记忆设置")
+        self.settings_toggle_btn.toggled.connect(self._on_toggle_settings_panel)
+        top.addWidget(self.settings_toggle_btn)
+        outer.addWidget(topbar)
+
+        # 右上角「设置/记忆」折叠面板：保留原有全部配置与记忆控件
+        self.settings_panel = QFrame()
+        self.settings_panel.setObjectName("chatSettingsPanel")
+        sp = QVBoxLayout(self.settings_panel)
+        sp.setContentsMargins(12, 10, 12, 10)
+        sp.setSpacing(8)
+
+        provider_row = QHBoxLayout()
+        provider_row.setSpacing(8)
         self.local_btn = QPushButton("本地 Ollama")
         self.local_btn.setObjectName("modeBtn")
         self.local_btn.setCheckable(True)
@@ -71,32 +461,24 @@ class ChatPage(BaseTaskPage):
         self._mode_group.addButton(self.online_btn)
         self.local_btn.clicked.connect(lambda: self._apply_provider("local"))
         self.online_btn.clicked.connect(lambda: self._apply_provider("online"))
-        top.addWidget(self.local_btn)
-        top.addWidget(self.online_btn)
-        top.addStretch(1)
+        provider_row.addWidget(self.local_btn)
+        provider_row.addWidget(self.online_btn)
+        provider_row.addSpacing(8)
+        provider_row.addWidget(QLabel("模型"))
         self.model_combo = QComboBox()
         self.model_combo.setEditable(True)
-        self.model_combo.setMinimumWidth(240)
+        self.model_combo.setMinimumWidth(220)
         self.model_combo.setToolTip("本地模式从已安装 Ollama 模型中选择，也可手动填写（如 qwen3:4b）；在线模式填服务商模型名")
         self.refresh_models_btn = QPushButton("刷新模型列表")
         self.refresh_models_btn.setObjectName("toolBtn")
         self.refresh_models_btn.clicked.connect(self._on_refresh_models)
-        top.addWidget(QLabel("模型"))
-        top.addWidget(self.model_combo)
-        top.addWidget(self.refresh_models_btn)
-        cfg_card.body.addLayout(top)
+        provider_row.addWidget(self.model_combo, 1)
+        provider_row.addWidget(self.refresh_models_btn)
+        sp.addLayout(provider_row)
 
-        # 会话管理行
         sess_row = QHBoxLayout()
         sess_row.setSpacing(6)
-        sess_row.addWidget(QLabel("会话"))
-        self.session_combo = QComboBox()
-        self.session_combo.setMinimumWidth(190)
-        self.session_combo.setToolTip("切换已保存的会话；关闭或重启后仍可继续上次对话")
-        self.session_combo.activated.connect(self._on_session_activated)
-        self.new_session_btn = QPushButton("新建")
-        self.new_session_btn.setObjectName("toolBtn")
-        self.new_session_btn.clicked.connect(self._on_new_session)
+        sess_row.addWidget(QLabel("会话操作"))
         self.rename_session_btn = QPushButton("重命名")
         self.rename_session_btn.setObjectName("toolBtn")
         self.rename_session_btn.clicked.connect(self._on_rename_session)
@@ -110,17 +492,13 @@ class ChatPage(BaseTaskPage):
         self.memory_btn = QPushButton("记忆管理")
         self.memory_btn.setObjectName("toolBtn")
         self.memory_btn.clicked.connect(self._open_memory_dialog)
-        for w in (self.session_combo, self.new_session_btn, self.rename_session_btn, self.delete_session_btn, self.export_session_btn, self.memory_btn):
+        for w in (self.rename_session_btn, self.delete_session_btn, self.export_session_btn, self.memory_btn):
             sess_row.addWidget(w)
         sess_row.addStretch(1)
-        cfg_card.body.addLayout(sess_row)
+        sp.addLayout(sess_row)
 
-        # 记忆开关行
         mem_row = QHBoxLayout()
         mem_row.setSpacing(8)
-        self.memory_toggle = QCheckBox("启用长期记忆")
-        self.memory_toggle.setToolTip("启用后：把长期记忆库与当前会话的剧情摘要注入对话上下文")
-        self.memory_toggle.toggled.connect(self._on_toggle_memory)
         self.summary_toggle = QCheckBox("长对话自动摘要")
         self.summary_toggle.setToolTip("对话超过保留轮数后，自动把较早内容压缩为「人物/关系/时间线/当前场景/伏笔」摘要")
         self.summary_toggle.toggled.connect(self._on_toggle_summary)
@@ -131,17 +509,16 @@ class ChatPage(BaseTaskPage):
         self.extract_btn = QPushButton("从对话提取记忆")
         self.extract_btn.setObjectName("toolBtn")
         self.extract_btn.clicked.connect(self._on_extract_memories)
-        mem_row.addWidget(self.memory_toggle)
         mem_row.addWidget(self.summary_toggle)
         mem_row.addWidget(self.remember_btn)
         mem_row.addWidget(self.extract_btn)
         mem_row.addStretch(1)
-        cfg_card.body.addLayout(mem_row)
+        sp.addLayout(mem_row)
 
         self.memory_status_label = QLabel("")
         self.memory_status_label.setObjectName("hintLabel")
         self.memory_status_label.setWordWrap(True)
-        cfg_card.body.addWidget(self.memory_status_label)
+        sp.addWidget(self.memory_status_label)
 
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
@@ -150,17 +527,19 @@ class ChatPage(BaseTaskPage):
         self.base_edit = QLineEdit()
         self.base_edit.setPlaceholderText("本地默认 http://127.0.0.1:11434/v1；在线填 https://…/v1")
         form.addRow("Base URL", self.base_edit)
-        cfg_card.body.addLayout(form)
+        sp.addLayout(form)
 
         self.provider_status_label = QLabel("")
         self.provider_status_label.setObjectName("hintLabel")
         self.provider_status_label.setWordWrap(True)
-        cfg_card.body.addWidget(self.provider_status_label)
-        outer.addWidget(cfg_card)
+        sp.addWidget(self.provider_status_label)
+        self.settings_panel.setVisible(False)
+        outer.addWidget(self.settings_panel)
 
         # 对话区
         chat_card = MainCard()
-        chat_card.body.addWidget(section_label("对话"))
+        chat_card.body.setContentsMargins(10, 10, 10, 10)
+        chat_card.body.setSpacing(8)
 
         # 非阻塞错误 / 状态提示条（取代弹窗）
         self.error_banner = QFrame()
@@ -192,49 +571,65 @@ class ChatPage(BaseTaskPage):
         self.error_banner.setVisible(False)
         chat_card.body.addWidget(self.error_banner)
 
-        self.display = QPlainTextEdit()
-        self.display.setReadOnly(True)
-        self.display.setPlaceholderText("还没有对话。可以点击下方快捷指令，或输入你的问题。")
+        self.display = ChatMessageList(chat.QUICK_PROMPTS, self._apply_quick, chat_card)
+        self.quick_buttons = self.display.quick_buttons
         self.display.setMinimumHeight(220)
         chat_card.body.addWidget(self.display, 1)
 
-        quick_row = QHBoxLayout()
-        quick_row.setSpacing(6)
-        self.quick_buttons: list[QPushButton] = []
-        for label, prompt in chat.QUICK_PROMPTS:
-            btn = QPushButton(label)
-            btn.setObjectName("toolBtn")
-            btn.setToolTip(prompt)
-            btn.clicked.connect(lambda checked=False, p=prompt: self._apply_quick(p))
-            quick_row.addWidget(btn)
-            self.quick_buttons.append(btn)
-        quick_row.addStretch(1)
-        chat_card.body.addLayout(quick_row)
-
+        # 底部圆角输入区：多行输入 + 左下清空 + 右下发送
+        composer = QFrame()
+        composer.setObjectName("chatComposer")
+        cl = QVBoxLayout(composer)
+        cl.setContentsMargins(10, 8, 10, 8)
+        cl.setSpacing(4)
         self.input_edit = QPlainTextEdit()
-        self.input_edit.setPlaceholderText("输入消息，Ctrl+Enter 发送…")
-        self.input_edit.setFixedHeight(88)
+        self.input_edit.setObjectName("chatInput")
+        self.input_edit.setPlaceholderText("输入消息，Enter 发送，Shift+Enter 换行…")
+        self.input_edit.setFixedHeight(66)
         self.input_edit.installEventFilter(self)
-        chat_card.body.addWidget(self.input_edit)
-
+        cl.addWidget(self.input_edit)
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
-        self.send_btn = QPushButton("发送")
-        self.send_btn.setObjectName("primaryBtn")
-        self.send_btn.clicked.connect(self._on_send)
         self.clear_btn = QPushButton("清空对话")
-        self.clear_btn.setObjectName("secondaryBtn")
+        self.clear_btn.setObjectName("toolBtn")
+        self.clear_btn.setToolTip("清空当前会话的全部消息（不影响长期记忆）")
         self.clear_btn.clicked.connect(self._on_clear)
-        btn_row.addWidget(self.send_btn)
+        self.send_btn = QPushButton("发送")
+        self.send_btn.setObjectName("chatSendBtn")
+        self.send_btn.setFixedHeight(32)
+        self.send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.send_btn.setToolTip("发送输入框中的消息")
+        self.send_btn.clicked.connect(self._on_send)
         btn_row.addWidget(self.clear_btn)
         btn_row.addStretch(1)
-        chat_card.body.addLayout(btn_row)
+        btn_row.addWidget(self.send_btn)
+        cl.addLayout(btn_row)
+        chat_card.body.addWidget(composer)
         outer.addWidget(chat_card, 1)
 
         self.progress_bar = self.make_progress_bar()
         outer.addWidget(self.progress_bar)
         outer.addLayout(self.make_status_area())
+        self.model_combo.editTextChanged.connect(self._update_model_pill)
+        self._update_model_pill()
         self._set_status("本地模式：安装并启动 Ollama 后可直接对话；会话与长期记忆均保存在本机。")
+
+    def _on_toggle_settings_panel(self, checked: bool) -> None:
+        self.settings_panel.setVisible(bool(checked))
+        self.settings_toggle_btn.setText("收起设置" if checked else "设置/记忆")
+
+    def _update_model_pill(self, *_args) -> None:
+        if not hasattr(self, "model_pill"):
+            return
+        model = self.model_combo.currentText().strip() or "未选择模型"
+        mode = "本地" if self.provider == "local" else "在线"
+        shown = model if len(model) <= 20 else model[:19] + "…"
+        self.model_pill.setText(f"{mode} · {shown}")
+        self.model_pill.setToolTip(f"{'本地 Ollama' if self.provider == 'local' else '在线 API'} 模型：{model}")
+
+    def refresh_theme(self) -> None:
+        self.display.refresh_theme()
+        self._update_model_pill()
 
     # ---------------- 会话管理 ----------------
     def _load_initial_session(self) -> None:
@@ -498,7 +893,17 @@ class ChatPage(BaseTaskPage):
 
     # ---------------- 辅助 ----------------
     def eventFilter(self, obj, event):  # noqa: N802
-        # v0.16.0：发送快捷键改由主窗口 ShortcutManager 统一处理（可自定义、可关闭）
+        # v0.17.0：输入框内 Enter 发送、Shift+Enter 换行；Ctrl/Alt/Meta 组合键
+        # 继续交给主窗口 ShortcutManager（默认 Ctrl+Enter 发送可改键/可关闭）。
+        if obj is self.input_edit and event.type() == QEvent.Type.KeyPress:
+            key = event.key()
+            mods = event.modifiers()
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                if mods == Qt.KeyboardModifier.NoModifier:
+                    self._on_send()
+                    return True
+                if mods == Qt.KeyboardModifier.ShiftModifier:
+                    return False
         return super().eventFilter(obj, event)
 
     def _apply_provider(self, provider: str, preserve: bool = False) -> None:
@@ -571,6 +976,7 @@ class ChatPage(BaseTaskPage):
                 f"在线模式复用「API 与 MCP」的 Key：{mask_api_key(get_api_key())}；修改 Base URL / 模型只影响本页对话。"
             )
             self._hide_banner()
+        self._update_model_pill()
         self._update_memory_status()
         self._set_status(f"已切换到 {chat.provider_info(self.provider)['name']}。")
 
@@ -588,21 +994,13 @@ class ChatPage(BaseTaskPage):
         self.input_edit.setTextCursor(cur)
 
     def _scroll_display_to_bottom(self) -> None:
-        bar = self.display.verticalScrollBar()
-        bar.setValue(bar.maximum())
+        self.display.scroll_to_bottom()
 
-    def _render(self) -> None:
-        lines: list[str] = []
-        for item in self.history:
-            who = "你" if item.get("role") == "user" else "助手"
-            lines.append(f"{who}：\n{item.get('content', '')}")
-        self.display.setPlainText("\n\n".join(lines))
-        # setPlainText 会把光标与滚动条重置到开头；渲染后统一定位到最新消息。
-        cur = self.display.textCursor()
-        cur.movePosition(cur.MoveOperation.End)
-        self.display.setTextCursor(cur)
-        self._scroll_display_to_bottom()
+    def _render(self, thinking: bool = False) -> None:
+        self.display.render_messages(self.history, thinking=thinking)
+        # 布局完成后再次定位到最新消息，避免气泡高度计算后滚动条范围变化。
         QTimer.singleShot(0, self._scroll_display_to_bottom)
+        QTimer.singleShot(50, self._scroll_display_to_bottom)
 
     def _on_clear(self) -> None:
         if self._busy:
@@ -641,6 +1039,7 @@ class ChatPage(BaseTaskPage):
                     self.model_combo.addItem(m)
                 self.model_combo.setEditText(model if model else models[0])
                 self.model_combo.blockSignals(False)
+                self._update_model_pill()
                 self._set_status(f"已获取 {len(models)} 个模型。")
             else:
                 self._set_status("未获取到模型列表：请检查服务是否启动，或手动填写模型名。")
@@ -705,10 +1104,7 @@ class ChatPage(BaseTaskPage):
             self._refresh_sessions_combo(self._session["id"])
         except Exception as exc:  # noqa: BLE001
             self._set_status(f"保存会话失败：{exc}")
-        self._render()
-        self.display.appendPlainText("\n\n助手：\n正在思考…")
-        self._scroll_display_to_bottom()
-        QTimer.singleShot(0, self._scroll_display_to_bottom)
+        self._render(thinking=True)
         self.input_edit.clear()
         sid = self._session["id"]
 
@@ -875,6 +1271,7 @@ class ChatPage(BaseTaskPage):
         self._set_status("请点击左侧「模型部署」页完成 Ollama 安装、启动或模型拉取。")
 
     def on_page_shown(self) -> None:
+        self.refresh_theme()
         self._apply_provider(self.provider, preserve=True)
         # 重新载入会话列表与最近状态，确保其他入口修改长期记忆后界面同步
         if self._session:

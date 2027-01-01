@@ -906,3 +906,20 @@ tests/test_v060.py             v0.6.0 新增 5 例测试
   - `on_page_shown()` 末尾滚到底部（延迟一次），确保首次进入/从其他页面切回时停在最新消息处。
 - **测试**：`tests/test_v015_chat_memory.py` 新增 `test_chat_page_render_scrolls_to_bottom`（构造 24 条长消息，验证首次渲染与手动滚到顶部后再次渲染，滚动条 value 都等于 maximum）。
 - **版本**：0.16.1（`app/__init__.py`、`pyproject.toml`、`app/mcp_server.py`）。
+
+## 30. 对话助手豆包风格改版与可收起侧栏（v0.17.0，2027-01-01）
+
+- **对话消息控件 `app/ui/pages/chat_page.py`**：
+  - `MessageText(QTextBrowser)`：助手消息用 `setMarkdown` 渲染 Markdown（标题/列表/加粗/引用/代码块），并预处理为普通单换行补两个空格强制换行，避免 CommonMark 把中文分行折叠成空格；用户消息用纯文本并按 `document().idealWidth()` 贴合文字宽度（受最大宽度限制）；高度随内容与宽度自适应（`_sync_height` + `documentSizeChanged` + `resizeEvent`），无内部滚动条；`apply_theme_palette` 从 `theme.current_palette()` 取文字/链接颜色，确保深色主题可读。
+  - `ChatBubble(QWidget)`：用户消息右对齐（`chatUserBubble`，最宽约内容区 72%）；助手消息左对齐（`chatAvatar` 圆形头像 + 名称 + 正文 + 底部「复制」按钮，点击复制原始 Markdown 文本并短暂显示「已复制」）；`thinking=True` 显示「正在思考…」虚线占位气泡。
+  - `ChatMessageList(QScrollArea)`：`render_messages(history, thinking=False)` 重建气泡（先移除旧气泡 `deleteLater`，保留空状态控件与尾部 stretch）；无内容时显示居中欢迎语与四项 `QUICK_PROMPTS` 快捷卡片（`quick_buttons`）；保留 `toPlainText()`、`clear()`、`verticalScrollBar()` 兼容旧测试/调用；`scroll_to_bottom()` 先排空布局事件（`processEvents(ExcludeUserInputEvents)` ×2）再设滚动条到 maximum，配合 `_render` 中 `QTimer.singleShot(0/50)` 双保险；`resizeEvent` 按新宽度重算所有气泡最大宽度。
+  - `ChatPage._build_ui` 重构：去掉大标题说明块，顶部只留 `session_combo`、`new_session_btn`、`model_pill`（本地/在线 + 当前模型，随模型下拉 `editTextChanged` 更新）、`memory_toggle`、`settings_toggle_btn`（「设置/记忆」折叠面板，默认收起，展开后显示模式切换、模型下拉/刷新、重命名/删除/导出/记忆管理、自动摘要/记住设定/提取记忆、记忆状态、Base URL 与 Ollama 状态）；错误提示条仍位于对话卡片顶部，保持原阻塞替代与非阻塞引导；底部 `chatComposer` 圆角输入区含 `input_edit` 与右下角 `send_btn`（`chatSendBtn`）、左下 `clear_btn`。
+  - 输入按键：`eventFilter` 拦截 `input_edit` 的无修饰 `Return/Enter` 调用 `_on_send()` 并消费事件；`Shift+Enter` 放行由 `QPlainTextEdit` 换行；Ctrl/Alt/Meta 组合键放行，默认 `Ctrl+Enter` 继续由主窗口 `ShortcutManager` 的 `chat.send` 处理（避免双触发，可改键/可关闭）。
+  - 发送流程：`_on_send` 追加用户消息后改为 `_render(thinking=True)` 显示占位气泡；完成/失败/重试/清空/切换会话沿用 `_render()` 重绘并自动滚到底部；`on_page_shown` 刷新主题并定位到最新消息。
+- **主题 `app/ui/theme.py` / `theme_tokens.py`**：`theme.py` 新增 `_ACTIVE_THEME`、`current_theme()`、`current_palette()`，`apply_theme` 同步记录当前主题；QSS 模板新增对话气泡、空状态、快捷卡片、圆角输入区、模型胶囊、复制按钮、设置面板、侧栏收起/展开按钮样式，全部使用现有六套主题 token；`MainWindow._on_theme_changed` 切换主题后调用已加载页面的 `refresh_theme()` 钩子，`ChatPage.refresh_theme()` 刷新所有消息正文调色板。
+- **可收起侧栏 `app/ui/main_window.py`**：
+  - `_build_ui` 将原局部 `sidebar` 改为 `self.sidebar`；品牌行右侧加入 `sidebar_collapse_btn`（`«`，objectName `sidebarToggleBtn`）；主内容放入 `content_wrap`（`self._content_layout` 持 `QVBoxLayout` 包裹 `pages`）；`sidebar_expand_btn`（`☰`，objectName `sidebarExpandBtn`）为主内容左上角绝对定位悬浮按钮（6,10,32,32），仅收起时显示。
+  - `_set_sidebar_collapsed(collapsed, persist=True)`：切换 `sidebar` 显隐、收起时给内容布局左侧预留 40px 槽位并显示 ☰、展开时归零并隐藏 ☰；持久化写入 QSettings `sidebarCollapsed`（同主题 org/app）；`_load_sidebar_collapsed()` 启动时读取并恢复（默认展开）；状态只在切换时定位按钮并 `raise_()`。
+  - 新增全局快捷键 `global.toggle_sidebar`（默认 `Ctrl+B`，`app/ui/shortcuts.py` 共 43 条），`_run_shortcut_action` 处理 `global.toggle_sidebar` 调 `_set_sidebar_collapsed(not self._sidebar_collapsed)`；侧栏隐藏不影响 `Alt+1…9` / `Ctrl+Tab` 切页。`_apply_shortcut_tooltips` 更新对话输入框占位为「Enter 发送，Shift+Enter 换行（Ctrl+Enter 发送）…」。
+- **测试**：新增 `tests/test_v017_chat_ui.py` 7 例：气泡与 Markdown 渲染/复制原文、空状态快捷卡片/思考占位/清空、Enter 发送与 Shift+Enter 换行（Ctrl+Enter 不拦截）、主题刷新消息调色板、设置面板折叠与模型胶囊、侧栏收起/展开/持久化/隐藏时切页、Ctrl+B 切换；`tests/test_v016_shortcuts.py::test_version_bumped` 更新为 0.17.0；`tests/conftest.py` 的会话级 QSettings 恢复列表加入 `sidebarCollapsed`。
+- **版本/文档**：0.17.0（`app/__init__.py`、`pyproject.toml`、`app/mcp_server.py`）；README 追加 v0.17.0 说明并更新当前阶段与功能表；本文件追加 §30；`PROJECT.md` 追加变更记录；未打 tag（仅 push main）。

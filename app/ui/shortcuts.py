@@ -52,6 +52,7 @@ SHORTCUT_SPECS: tuple[ShortcutSpec, ...] = (
     ShortcutSpec("global.next_page", "下一页", GLOBAL_SCOPE, "Ctrl+Tab", "按侧栏顺序切换到下一页"),
     ShortcutSpec("global.prev_page", "上一页", GLOBAL_SCOPE, "Ctrl+Shift+Tab", "按侧栏顺序切换到上一页"),
     ShortcutSpec("global.open", "打开文件（智能）", GLOBAL_SCOPE, "Ctrl+O", "当前页支持打开文件时触发打开；否则回到去水印页打开文件"),
+    ShortcutSpec("global.toggle_sidebar", "收起/展开侧栏", GLOBAL_SCOPE, "Ctrl+B", "切换左侧工具台侧栏的显示与隐藏"),
     ShortcutSpec("global.page_1", "跳到第 1 页", GLOBAL_SCOPE, "Alt+1", "按侧栏顺序跳到第 1 个页面（去水印）"),
     ShortcutSpec("global.page_2", "跳到第 2 页", GLOBAL_SCOPE, "Alt+2", "按侧栏顺序跳到第 2 个页面（快速高清）"),
     ShortcutSpec("global.page_3", "跳到第 3 页", GLOBAL_SCOPE, "Alt+3", "按侧栏顺序跳到第 3 个页面（格式转换）"),

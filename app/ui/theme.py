@@ -77,6 +77,34 @@ QScrollBar:horizontal {{ background: transparent; height: 9px; margin: 2px; }}
 QScrollBar::handle:horizontal {{ background: {border_soft}; border-radius: 4px; min-width: 24px; }}
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0; }}
 QToolTip {{ background: {text_strong}; color: {surface}; border: 1px solid {border_soft}; padding: 4px 6px; }}
+/* v0.17.0 对话助手（参考豆包聊天气泡） */
+QFrame#chatTopBar {{ background: transparent; border: none; }}
+QLabel#chatModelPill {{ background: {soft_bg}; color: {soft_text}; border: 1px solid {soft_border}; border-radius: 11px; padding: 3px 10px; font-size: 12px; font-weight: 600; }}
+QFrame#chatSettingsPanel {{ background: {surface}; border: 1px solid {border}; border-radius: 12px; }}
+QScrollArea#chatMessageList, QWidget#chatMessageViewport, QWidget#chatMessageContainer {{ background: transparent; border: none; }}
+QFrame#chatComposer {{ background: {input_bg}; border: 1px solid {border_soft}; border-radius: 16px; }}
+QPlainTextEdit#chatInput {{ background: transparent; border: none; padding: 2px; font-size: 14px; }}
+QPlainTextEdit#chatInput:focus {{ background: transparent; border: none; }}
+QPushButton#chatSendBtn {{ background: {primary}; color: {on_primary}; border: 1px solid {primary}; border-radius: 15px; padding: 4px 20px; font-weight: 600; }}
+QPushButton#chatSendBtn:hover {{ background: {primary_hover}; border-color: {primary_hover}; }}
+QPushButton#chatSendBtn:disabled {{ background: {primary_disabled_bg}; border-color: {primary_disabled_bg}; color: {primary_disabled_text}; }}
+QPushButton#chatQuickCard {{ background: {surface}; border: 1px solid {border}; border-radius: 12px; padding: 11px 14px; text-align: left; color: {text}; font-weight: 500; }}
+QPushButton#chatQuickCard:hover {{ background: {soft_bg}; border-color: {soft_border}; color: {soft_text}; }}
+QLabel#chatEmptyTitle {{ font-size: 22px; font-weight: 700; color: {text_strong}; }}
+QLabel#chatEmptySub {{ font-size: 12px; color: {text_muted}; }}
+QLabel#chatAvatar {{ background: {primary}; color: {on_primary}; border-radius: 14px; font-size: 12px; font-weight: 700; }}
+QLabel#chatSender {{ font-size: 12px; font-weight: 600; color: {text_muted}; }}
+QFrame#chatUserBubble {{ background: {soft_bg}; border: 1px solid {soft_border}; border-radius: 14px; }}
+QFrame#chatAssistantBubble {{ background: transparent; border: none; }}
+QFrame#chatThinkingBubble {{ background: {input_bg}; border: 1px dashed {border_soft}; border-radius: 14px; }}
+QLabel#chatThinkingLabel {{ color: {text_muted}; font-size: 12px; }}
+QPushButton#chatCopyBtn {{ background: transparent; border: none; color: {text_muted}; font-size: 12px; padding: 2px 6px; border-radius: 6px; }}
+QPushButton#chatCopyBtn:hover {{ background: {hover_bg}; color: {soft_text}; }}
+/* v0.17.0 可收起侧栏 */
+QPushButton#sidebarToggleBtn {{ background: transparent; border: 1px solid {border_soft}; border-radius: 8px; padding: 2px 8px; color: {text_muted}; font-size: 15px; font-weight: 700; min-width: 22px; }}
+QPushButton#sidebarToggleBtn:hover {{ background: {hover_bg}; border-color: {hover_border}; color: {soft_text}; }}
+QPushButton#sidebarExpandBtn {{ background: {surface}; border: 1px solid {border}; border-radius: 10px; padding: 0px; color: {text_strong}; font-size: 17px; font-weight: 700; }}
+QPushButton#sidebarExpandBtn:hover {{ background: {soft_bg}; border-color: {soft_border}; color: {soft_text}; }}
 """
 
 
@@ -88,14 +116,38 @@ def build_stylesheet(name: str) -> str:
 STYLESHEET = build_stylesheet(DEFAULT_THEME)
 
 
+_ACTIVE_THEME = DEFAULT_THEME
+
+
+def current_theme() -> str:
+    """当前已应用的主题名（供自定义绘制/富文本控件取配色）。"""
+    return _ACTIVE_THEME
+
+
+def current_palette() -> dict:
+    """当前主题的配色 token 字典。"""
+    return THEMES.get(_ACTIVE_THEME) or THEMES[DEFAULT_THEME]
+
+
 def apply_theme(name: str) -> str:
     """把主题应用到当前 QApplication（无应用实例时只返回规范后的主题名）。"""
+    global _ACTIVE_THEME
     if name not in THEMES:
         name = DEFAULT_THEME
+    _ACTIVE_THEME = name
     app = QApplication.instance()
     if app is not None:
         app.setStyleSheet(build_stylesheet(name))
     return name
 
 
-__all__ = ["DEFAULT_THEME", "THEME_NAMES", "THEMES", "STYLESHEET", "build_stylesheet", "apply_theme"]
+__all__ = [
+    "DEFAULT_THEME",
+    "THEME_NAMES",
+    "THEMES",
+    "STYLESHEET",
+    "build_stylesheet",
+    "apply_theme",
+    "current_theme",
+    "current_palette",
+]

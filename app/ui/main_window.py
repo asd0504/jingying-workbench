@@ -175,19 +175,30 @@ class MainWindow(QMainWindow):
         shell.setContentsMargins(0, 0, 0, 0)
         shell.setSpacing(0)
 
-        # 左侧导航栏
-        sidebar = QFrame()
-        sidebar.setObjectName("sideBar")
-        sidebar.setFixedWidth(204)
+        # 左侧导航栏（v0.17.0 可收起；收起后仅保留主内容左上角悬浮 ☰ 按钮）
+        self.sidebar = QFrame()
+        self.sidebar.setObjectName("sideBar")
+        self.sidebar.setFixedWidth(204)
+        sidebar = self.sidebar
         sb = QVBoxLayout(sidebar)
         sb.setContentsMargins(12, 14, 10, 12)
         sb.setSpacing(3)
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(6)
         brand = QLabel("净影")
         brand.setObjectName("appTitle")
         brand_sub = QLabel("桌面工作台 · 本地优先")
         brand_sub.setObjectName("appSubtitle")
         brand_sub.setWordWrap(True)
-        sb.addWidget(brand)
+        self.sidebar_collapse_btn = QPushButton("«")
+        self.sidebar_collapse_btn.setObjectName("sidebarToggleBtn")
+        self.sidebar_collapse_btn.setToolTip("收起侧栏（Ctrl+B 切换）")
+        self.sidebar_collapse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sidebar_collapse_btn.clicked.connect(lambda: self._set_sidebar_collapsed(True))
+        brand_row.addWidget(brand)
+        brand_row.addStretch(1)
+        brand_row.addWidget(self.sidebar_collapse_btn, 0, Qt.AlignmentFlag.AlignTop)
+        sb.addLayout(brand_row)
         sb.addWidget(brand_sub)
         sb.addSpacing(14)
         self._nav_group = QButtonGroup(self)
@@ -263,11 +274,26 @@ class MainWindow(QMainWindow):
         self.device_label.setObjectName("deviceLabel")
         self.device_label.setWordWrap(True)
         sb.addWidget(self.device_label)
-        shell.addWidget(sidebar)
+        shell.addWidget(self.sidebar)
 
+        content_wrap = QWidget()
+        content_wrap.setObjectName("contentWrap")
+        self._content_layout = QVBoxLayout(content_wrap)
+        self._content_layout.setContentsMargins(0, 0, 0, 0)
+        self._content_layout.setSpacing(0)
         self.pages = QStackedWidget()
         self.pages.setObjectName("pages")
-        shell.addWidget(self.pages, 1)
+        self._content_layout.addWidget(self.pages)
+        shell.addWidget(content_wrap, 1)
+        # 主内容左上角悬浮 ☰：仅侧栏收起时显示，悬浮在内容布局预留的左侧窄槽中
+        self.sidebar_expand_btn = QPushButton("☰", content_wrap)
+        self.sidebar_expand_btn.setObjectName("sidebarExpandBtn")
+        self.sidebar_expand_btn.setToolTip("展开侧栏（Ctrl+B 切换）")
+        self.sidebar_expand_btn.setFixedSize(32, 32)
+        self.sidebar_expand_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sidebar_expand_btn.clicked.connect(lambda: self._set_sidebar_collapsed(False))
+        self.sidebar_expand_btn.setGeometry(6, 10, 32, 32)
+        self.sidebar_expand_btn.setVisible(False)
 
         self.watermark_page = QWidget()
         self.pages.addWidget(self.watermark_page)
@@ -592,6 +618,40 @@ class MainWindow(QMainWindow):
             self.pages.addWidget(QWidget())
         self.nav_buttons[0].setChecked(True)
         self.pages.setCurrentIndex(0)
+        # 侧栏收起状态：默认展开；后续从 QSettings 恢复上次选择
+        self._sidebar_collapsed = False
+        self._set_sidebar_collapsed(self._load_sidebar_collapsed(), persist=False)
+
+    # ---------- 侧栏收起 / 展开（v0.17.0） ----------
+    def _load_sidebar_collapsed(self) -> bool:
+        try:
+            raw = QSettings(THEME_SETTINGS_ORG, THEME_SETTINGS_APP).value("sidebarCollapsed", False)
+        except Exception:  # noqa: BLE001
+            return False
+        if isinstance(raw, str):
+            return raw.strip().lower() in ("1", "true", "yes", "on")
+        return bool(raw)
+
+    def _set_sidebar_collapsed(self, collapsed: bool, *, persist: bool = True) -> None:
+        self._sidebar_collapsed = bool(collapsed)
+        if hasattr(self, "sidebar"):
+            self.sidebar.setVisible(not self._sidebar_collapsed)
+        if hasattr(self, "_content_layout"):
+            self._content_layout.setContentsMargins(40 if self._sidebar_collapsed else 0, 0, 0, 0)
+        if hasattr(self, "sidebar_expand_btn"):
+            if self._sidebar_collapsed:
+                self.sidebar_expand_btn.setGeometry(6, 10, 32, 32)
+                self.sidebar_expand_btn.setVisible(True)
+                self.sidebar_expand_btn.raise_()
+            else:
+                self.sidebar_expand_btn.setVisible(False)
+        if persist:
+            try:
+                settings = QSettings(THEME_SETTINGS_ORG, THEME_SETTINGS_APP)
+                settings.setValue("sidebarCollapsed", self._sidebar_collapsed)
+                settings.sync()
+            except Exception:  # noqa: BLE001
+                logger.exception("保存侧栏状态失败")
 
     def _ensure_page(self, index: int) -> QWidget:
         if index in self._page_objs:
@@ -664,8 +724,9 @@ class MainWindow(QMainWindow):
                     widget.setToolTip(base)
         if index == 10 and hasattr(page, "input_edit"):
             try:
+                key_text = pretty_key(self.shortcut_manager.binding("chat.send"))
                 page.input_edit.setPlaceholderText(
-                    f"输入消息，{pretty_key(self.shortcut_manager.binding('chat.send'))} 发送…"
+                    f"输入消息，Enter 发送，Shift+Enter 换行（{key_text} 发送）…"
                 )
             except Exception:  # noqa: BLE001
                 pass
@@ -761,6 +822,8 @@ class MainWindow(QMainWindow):
                 self._switch_page(NAV_ORDER[n - 1])
         elif shortcut_id == "global.open":
             self._shortcut_open()
+        elif shortcut_id == "global.toggle_sidebar":
+            self._set_sidebar_collapsed(not self._sidebar_collapsed)
         # ---------------- 去水印 ----------------
         elif shortcut_id == "wm.preview":
             self._on_preview()
@@ -929,6 +992,13 @@ class MainWindow(QMainWindow):
             name = DEFAULT_THEME
         apply_theme(name)
         QSettings(THEME_SETTINGS_ORG, THEME_SETTINGS_APP).setValue("theme", name)
+        for page in list(self._page_objs.values()):
+            hook = getattr(page, "refresh_theme", None)
+            if callable(hook):
+                try:
+                    hook()
+                except Exception:  # noqa: BLE001
+                    logger.exception("刷新页面主题失败：%s", type(page).__name__)
 
     def _sync_nav_selection(self, index: int) -> None:
         for i, btn in enumerate(self.nav_buttons):
