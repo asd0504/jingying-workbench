@@ -894,3 +894,15 @@ tests/test_v060.py             v0.6.0 新增 5 例测试
   - 设置与模型页 `app/ui/pages/settings_page.py` 新增「快捷键」卡片：`shortcuts_enabled_check`、`shortcuts_manage_btn`（管理按键…）、`shortcuts_hint`（提示 F1 打开一览与当前发送键），通过 `_shortcut_manager()` 查找主窗口管理器并在 `on_page_shown` 时同步开关与提示，切换总开关即时写入并刷新。
 - **测试**：新增 `tests/test_v016_shortcuts.py` 13 例（默认键位按作用域不冲突、键位规范化与显示、焦点规则、管理器读写/持久化/存储路径、冲突检测、恢复默认、设置页总开关、按键捕获对话框非法/清除/Escape、一览对话框展示/改键/冲突拒绝/恢复默认、全局快捷键与 F1 对话框、改键与总开关端到端 tooltip/生效/暂停、对话发送键与改键、画布快捷键与改键）；`tests/conftest.py` 新增 autouse `_isolate_shortcut_settings`（`JINGYING_SHORTCUT_SETTINGS` 指向临时 ini）。
 - **约束与说明**：快捷键只在主窗口内生效（WindowShortcut），不注册系统全局热键；键位保存在本机 QSettings（ini 测试用临时文件），不随包分发；安装包体积只增加代码，不新增模型或二进制。
+
+## 29. 对话滚动位置修复（v0.16.1，2027-01-01）
+
+- **现象**：对话较长时每次发送或收到回复，对话内容都会回到最顶部，需要手动往下拉。
+- **根因**：`app/ui/pages/chat_page.py` 的 `_render()` 使用 `QPlainTextEdit.setPlainText()` 重建整个对话文本；Qt 在 `setPlainText` 时会把文本光标与垂直滚动条重置到文档开头。
+- **修复**：
+  - 新增 `ChatPage._scroll_display_to_bottom()`（取 `display.verticalScrollBar()` 设置到 `maximum()`）。
+  - `_render()` 设置全文后把文本光标移到 `End`，立即滚到底部，并用 `QTimer.singleShot(0, self._scroll_display_to_bottom)` 在事件循环中布局完成后再次校正。
+  - 发送时调用 `_render()` 后追加“正在思考…”占位，同样立即 + 延迟滚到底部。
+  - `on_page_shown()` 末尾滚到底部（延迟一次），确保首次进入/从其他页面切回时停在最新消息处。
+- **测试**：`tests/test_v015_chat_memory.py` 新增 `test_chat_page_render_scrolls_to_bottom`（构造 24 条长消息，验证首次渲染与手动滚到顶部后再次渲染，滚动条 value 都等于 maximum）。
+- **版本**：0.16.1（`app/__init__.py`、`pyproject.toml`、`app/mcp_server.py`）。

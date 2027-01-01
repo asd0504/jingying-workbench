@@ -292,6 +292,31 @@ def _ready_ollama(monkeypatch):
     monkeypatch.setattr(chat, "save_chat_settings", lambda *a, **k: {"provider": "local"})
 
 
+def test_chat_page_render_scrolls_to_bottom(qtbot, monkeypatch) -> None:
+    _ready_ollama(monkeypatch)
+    from app.ui.pages.chat_page import ChatPage
+
+    cp = ChatPage()
+    qtbot.addWidget(cp)
+    cp.resize(900, 700)
+    cp.show()
+    cp.history = []
+    for i in range(12):
+        cp.history.append({"role": "user", "content": f"第 {i} 轮：\n" + "\n".join(f"剧情行 {j}" for j in range(8))})
+        cp.history.append({"role": "assistant", "content": f"第 {i} 轮回复：\n" + "\n".join(f"回复行 {j}" for j in range(8))})
+    cp._render()
+    qtbot.wait(50)
+    bar = cp.display.verticalScrollBar()
+    assert bar.maximum() > 0
+    assert bar.value() == bar.maximum()
+
+    # 再次渲染（模拟发送/回复完成后重绘）也不回到顶部
+    bar.setValue(0)
+    cp._render()
+    qtbot.wait(50)
+    assert bar.value() == bar.maximum()
+
+
 def test_chat_page_restores_persisted_session(qtbot, monkeypatch) -> None:
     _ready_ollama(monkeypatch)
     s = cm.create_session()

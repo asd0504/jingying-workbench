@@ -386,4 +386,4 @@ def test_settings_page_shortcut_card_syncs_manager(qtbot) -> None:
 
 
 def test_version_bumped() -> None:
-    assert __version__ == "0.16.0"
+    assert __version__ == "0.16.1"

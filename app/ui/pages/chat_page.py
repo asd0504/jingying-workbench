@@ -587,12 +587,22 @@ class ChatPage(BaseTaskPage):
         cur.movePosition(cur.MoveOperation.End)
         self.input_edit.setTextCursor(cur)
 
+    def _scroll_display_to_bottom(self) -> None:
+        bar = self.display.verticalScrollBar()
+        bar.setValue(bar.maximum())
+
     def _render(self) -> None:
         lines: list[str] = []
         for item in self.history:
             who = "你" if item.get("role") == "user" else "助手"
             lines.append(f"{who}：\n{item.get('content', '')}")
         self.display.setPlainText("\n\n".join(lines))
+        # setPlainText 会把光标与滚动条重置到开头；渲染后统一定位到最新消息。
+        cur = self.display.textCursor()
+        cur.movePosition(cur.MoveOperation.End)
+        self.display.setTextCursor(cur)
+        self._scroll_display_to_bottom()
+        QTimer.singleShot(0, self._scroll_display_to_bottom)
 
     def _on_clear(self) -> None:
         if self._busy:
@@ -697,6 +707,8 @@ class ChatPage(BaseTaskPage):
             self._set_status(f"保存会话失败：{exc}")
         self._render()
         self.display.appendPlainText("\n\n助手：\n正在思考…")
+        self._scroll_display_to_bottom()
+        QTimer.singleShot(0, self._scroll_display_to_bottom)
         self.input_edit.clear()
         sid = self._session["id"]
 
@@ -872,6 +884,8 @@ class ChatPage(BaseTaskPage):
                 pass
             self._refresh_sessions_combo(self._session.get("id"))
             self._update_memory_status()
+        self._scroll_display_to_bottom()
+        QTimer.singleShot(0, self._scroll_display_to_bottom)
 
 
 __all__ = ["ChatPage"]

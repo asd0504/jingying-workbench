@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 SERVER_NAME = "jingying-studio"
-SERVER_VERSION = "0.16.0"
+SERVER_VERSION = "0.16.1"
 DEFAULT_PROTOCOL_VERSION = "2024-11-05"
 
 

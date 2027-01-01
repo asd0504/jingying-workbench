@@ -305,3 +305,13 @@
   - 安装包：`scripts\build_installer.ps1` 完成（日志 `J:\dev\.cache\logs\jingying-installer-0160.log`），`dist\净影工作台-0.16.0-安装包.exe` **2,003,986,382 bytes**（1.87GB，较 0.15.0 的 2,003,976,186 bytes +10,196 bytes / 约 10 KB），SHA256 `193127275E36E5CAB465076423247CFE6D44EA9CD2C0CE335E446B600023A7BF`；旧安装包 0.11.1/0.11.2/0.12.0/0.13.0/0.14.0/0.15.0 保留。
   - 覆盖安装：静默安装到 `J:\Programs\JingYing`（`/S --no-launch /D=J:\Programs\JingYing`），13:39:09 开始、14:02:37 完成（退出码 0），注册表 DisplayVersion=0.16.0，安装清单 0.16.0/569 文件，目录 572 文件，安装版 exe 启动 15 秒存活通过；安装日志 `J:\dev\.cache\logs\jingying-install-v0160-20270101.log`。
   - 说明：快捷键仅主窗口内生效（不注册系统全局热键）；键位/开关保存在本机 QSettings；未打 tag（仅 push main）。
+
+- 2027-01-01（v0.16.1 对话滚动位置修复、出包并覆盖安装）：
+  - 背景：用户反馈“对话内容会回到置顶，每次都要往下拉”；排查为 `ChatPage._render()` 用 `QPlainTextEdit.setPlainText()` 重建全文时 Qt 将光标/滚动条重置到文档开头。
+  - 代码：`app/ui/pages/chat_page.py` 新增 `_scroll_display_to_bottom()`；`_render()` 后把光标移到末尾并立即滚到底部，同时用 `QTimer.singleShot(0, ...)` 布局后再次校正；发送插入“正在思考…”占位后同样滚到底部；`on_page_shown()` 末尾也滚到最新消息。`tests/test_v015_chat_memory.py` 新增 `test_chat_page_render_scrolls_to_bottom`（首次渲染与手动回顶后重绘均验证 `scrollbar.value()==maximum`）；`tests/test_v016_shortcuts.py::test_version_bumped` 更新断言为 0.16.1。
+  - 版本/文档：版本号 0.16.1（`app/__init__.py`、`pyproject.toml`、`app/mcp_server.py`）；README 增加 v0.16.1 说明并更新当前阶段；`docs/ARCHITECTURE.md` 追加 §29。
+  - 测试：相关回归（test_v015_chat_memory + test_v016_shortcuts + test_workbench_gui）36 passed；全量 `QT_QPA_PLATFORM=offscreen`（TMP/TEMP 指向 J:\dev\.cache\tmp 避免 C 盘临时目录剩余空间不足干扰磁盘检查用例）**261 passed, 7 skipped in 130.23s**（日志 `J:\dev\.cache\logs\jingying-pytest-v0161-full-final.log`；首轮离屏 Qt 偶发 Aborted，第二轮 C 盘 tmp 仅余 372MB 导致 2 个磁盘检查用例失败，改用 J 盘临时目录后全通过）。
+  - 构建：冻结前关闭本机运行中的 0.16.0 安装版（`J:\Programs\JingYing\JingYing.exe`）；`scripts\build_windows.ps1` 完成（日志 `J:\dev\.cache\logs\jingying-build-0161.log`），`dist\JingYing` 569 文件 4.64GB，`file_manifest.json` 与 `dist\release\latest.json` 均为 0.16.1；冻结版 exe 启动 12 秒存活通过。
+  - 安装包：`scripts\build_installer.ps1` 完成（日志 `J:\dev\.cache\logs\jingying-installer-0161.log`），`dist\净影工作台-0.16.1-安装包.exe` **2,003,975,059 bytes**（1.87GB，较 0.16.0 的 2,003,986,382 bytes -11,323 bytes），SHA256 `C2547D4E92D9826ABE6F94F9D8F9742ACF3877FD262B78E2AC88F103BCE39B10`；旧安装包保留。
+  - 覆盖安装：静默安装到 `J:\Programs\JingYing`（`/S --no-launch /D=J:\Programs\JingYing`），18:23:59 开始、18:45:39 完成（退出码 0），注册表 DisplayVersion=0.16.1，安装清单 0.16.1/569 文件，目录 572 文件，安装版 exe 启动 15 秒存活通过；安装日志 `J:\dev\.cache\logs\jingying-install-v0161-20270101.log`。
+  - 未打 tag（仅 push main）。
