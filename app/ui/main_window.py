@@ -7,7 +7,7 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QSettings, Qt, Signal
+from PySide6.QtCore import QObject, QPoint, QSettings, Qt, Signal
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -130,6 +130,12 @@ def _fmt_time(sec: float) -> str:
     return f"{m:02d}:{s:04.1f}"
 
 
+class _MobileBridge(QObject):
+    """把手机网页版服务线程的会话变更安全转发到主线程（跨线程信号自动排队）。"""
+
+    sessionChanged = Signal(str)
+
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -159,6 +165,10 @@ class MainWindow(QMainWindow):
         self._shortcut_widgets: dict[str, QShortcut] = {}
         self._shortcut_dialog = None
         self.shortcut_manager = ShortcutManager(self)
+        # v0.20.0：手机网页版语言助手服务由主窗口常驻管理；关闭窗口时自动停止
+        self._mobile_server = None
+        self._mobile_bridge = _MobileBridge()
+        self._mobile_bridge.sessionChanged.connect(self._on_mobile_session_changed)
 
         self._build_ui()
         self._init_shortcuts()
@@ -687,6 +697,38 @@ class MainWindow(QMainWindow):
         # 侧栏收起状态：默认展开；后续从 QSettings 恢复上次选择
         self._sidebar_collapsed = False
         self._set_sidebar_collapsed(self._load_sidebar_collapsed(), persist=False)
+
+    # ---------- 手机网页版语言助手（v0.20.0） ----------
+    def get_mobile_server(self):
+        """按需创建并返回常驻的手机网页版服务实例。"""
+        if self._mobile_server is None:
+            from app.engines.mobile_server import MobileChatServer
+
+            def _notify(session_id: str = "") -> None:
+                try:
+                    self._mobile_bridge.sessionChanged.emit(str(session_id or ""))
+                except RuntimeError:
+                    pass  # 窗口已销毁
+
+            self._mobile_server = MobileChatServer(on_session_changed=_notify)
+        return self._mobile_server
+
+    def _on_mobile_session_changed(self, session_id: str = "") -> None:
+        """手机端改动会话后刷新桌面侧栏与对话页（主线程执行）。"""
+        try:
+            self._refresh_sidebar_recent_sessions()
+        except Exception:  # noqa: BLE001
+            logger.exception("刷新侧栏最近会话失败")
+        idx = self._nav_index_by_title.get("对话助手")
+        page = getattr(self, "_page_objs", {}).get(idx) if idx is not None else None
+        if page is None:
+            return
+        handler = getattr(page, "on_external_sessions_changed", None)
+        if callable(handler):
+            try:
+                handler(str(session_id or ""))
+            except Exception:  # noqa: BLE001
+                logger.exception("同步手机端会话变更失败")
 
     # ---------- 侧栏收起 / 展开（v0.17.0） ----------
     def _on_sidebar_tools_toggled(self, checked: bool) -> None:
@@ -1921,6 +1963,12 @@ class MainWindow(QMainWindow):
         event.acceptProposedAction()
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        mobile = getattr(self, "_mobile_server", None)
+        if mobile is not None:
+            try:
+                mobile.stop()
+            except Exception:  # noqa: BLE001
+                logger.exception("停止手机访问服务失败")
         if self._worker is not None and self._worker.isRunning():
             if self._cancel_event is not None:
                 self._cancel_event.set()

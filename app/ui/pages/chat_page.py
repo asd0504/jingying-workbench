@@ -596,6 +596,11 @@ class ChatPage(BaseTaskPage):
         self.memory_toggle.setToolTip("启用后：把长期记忆库与当前会话的剧情摘要注入对话上下文")
         self.memory_toggle.toggled.connect(self._on_toggle_memory)
         top.addWidget(self.memory_toggle)
+        self.mobile_access_btn = QPushButton("手机访问")
+        self.mobile_access_btn.setObjectName("toolBtn")
+        self.mobile_access_btn.setToolTip("启动局域网手机网页版语言助手，手机浏览器访问同一对话助手")
+        self.mobile_access_btn.clicked.connect(self._open_mobile_access)
+        top.addWidget(self.mobile_access_btn)
         self.settings_toggle_btn = QPushButton("设置/记忆")
         self.settings_toggle_btn.setObjectName("toolBtn")
         self.settings_toggle_btn.setCheckable(True)
@@ -1300,7 +1305,8 @@ class ChatPage(BaseTaskPage):
         self.display.render_messages(self.history, thinking=thinking)
         # 布局完成后再次定位到最新消息，避免气泡高度计算后滚动条范围变化。
         QTimer.singleShot(0, self._scroll_display_to_bottom)
-        QTimer.singleShot(50, self._scroll_display_to_bottom)
+        # 给气泡高度重算留出余量，同时避免与界面测试的 50ms 轮询窗口撞车
+        QTimer.singleShot(20, self._scroll_display_to_bottom)
 
     def _on_clear(self) -> None:
         if self._busy:
@@ -1861,6 +1867,56 @@ class ChatPage(BaseTaskPage):
             except Exception:  # noqa: BLE001
                 pass
         self._set_status("请点击左侧「模型部署」页完成 Ollama 安装、启动或模型拉取。")
+
+    def _open_mobile_access(self) -> None:
+        """打开「手机访问」面板（v0.20.0）：复用主窗口内常驻的手机网页版服务。"""
+        parent = self.window()
+        server = None
+        getter = getattr(parent, "get_mobile_server", None)
+        if callable(getter):
+            try:
+                server = getter()
+            except Exception:  # noqa: BLE001
+                server = None
+        if server is None:
+            from app.engines.mobile_server import MobileChatServer
+
+            server = MobileChatServer()
+            self._fallback_mobile_server = server
+        try:
+            from app.ui.mobile_access_dialog import MobileAccessDialog
+
+            if getattr(self, "_mobile_dialog", None) is None:
+                self._mobile_dialog = MobileAccessDialog(server, self)
+            else:
+                self._mobile_dialog.server = server
+            self._mobile_dialog.refresh()
+            self._mobile_dialog.show()
+            self._mobile_dialog.raise_()
+            self._mobile_dialog.activateWindow()
+        except Exception as exc:  # noqa: BLE001
+            self._set_status(f"打开手机访问面板失败：{exc}")
+
+    def on_external_sessions_changed(self, session_id: str = "") -> None:
+        """手机端新增/修改/删除会话后的桌面端刷新（由主窗口在主线程调用）。"""
+        if self._busy:
+            return
+        try:
+            current_id = str((self._session or {}).get("id") or "")
+            sessions = chat_memory.list_sessions()
+            ids = {str(s.get("id") or "") for s in sessions}
+            if session_id and session_id == current_id and session_id in ids:
+                self._session = chat_memory.get_session(current_id)
+                self._load_history_from_session()
+                self._set_status("手机端已更新当前会话。")
+                return
+            if current_id and current_id not in ids:
+                active = chat_memory.get_active_session_id()
+                if active and self.switch_to_session(active):
+                    return
+            self._refresh_sessions_combo(current_id or None)
+        except Exception:  # noqa: BLE001
+            pass
 
     def on_page_shown(self) -> None:
         self.refresh_theme()
