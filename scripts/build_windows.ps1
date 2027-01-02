@@ -55,6 +55,7 @@ $argsList = @(
     "--hidden-import", "app.runtime.updater",
     "--hidden-import", "app.engines.chat",
     "--hidden-import", "app.engines.chat_memory",
+    "--hidden-import", "app.engines.file_reader",
     "--hidden-import", "app.ui.chat_memory_dialog",
     "--hidden-import", "app.ui.shortcuts",
     "--hidden-import", "app.ui.shortcut_dialog",

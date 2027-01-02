@@ -51,12 +51,13 @@ def test_nav_switch_has_reentrancy_guard(qtbot) -> None:
     window.show()
     qtbot.wait(50)
 
-    assert window.pages.currentIndex() == 0
+    # v0.19.0：启动默认进入「对话助手」豆包式对话首页（索引 10）
+    assert window.pages.currentIndex() == 10
     window._page_switching = True
     try:
         # 重型页面构造期间排队的导航事件不应再次进入切页流程。
         window._switch_page(4)
-        assert window.pages.currentIndex() == 0
+        assert window.pages.currentIndex() == 10
     finally:
         window._page_switching = False
 

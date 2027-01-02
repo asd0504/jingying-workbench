@@ -1,6 +1,6 @@
 [project]
 name = "watermark-mosaic-studio"
-version = "0.18.0"
+version = "0.19.0"
 description = "净影 · 本地优先的图片/视频去水印与多模块桌面工作台"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"

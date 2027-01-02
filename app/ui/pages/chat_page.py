@@ -7,9 +7,10 @@ v0.17.0：聊天区参考豆包——消息气泡、助手 Markdown、复制按�
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QEventLoop, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QEventLoop, QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -37,10 +38,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.engines import chat, chat_memory, content_safety, deploy
+from app.engines import chat, chat_memory, content_safety, deploy, file_reader
 from app.engines.common import CancelledError
 from app.ui.pages.shared import BaseTaskPage, MainCard
 from app.ui.theme import current_palette
+
+
+class _TitleSignals(QObject):
+    """后台会话标题生成完成信号（避免占用对话 Worker 的 busy 状态）。"""
+
+    done = Signal(str, object)
 
 
 class MessageText(QTextBrowser):
@@ -530,6 +537,8 @@ class ChatMessageList(QScrollArea):
 
 
 class ChatPage(BaseTaskPage):
+    sessionsChanged = Signal()
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.provider = "local"
@@ -546,6 +555,10 @@ class ChatPage(BaseTaskPage):
         self._stream_timer = QTimer(self)
         self._stream_timer.setSingleShot(True)
         self._stream_timer.timeout.connect(self._flush_stream_ui)
+        self._title_signals = _TitleSignals(self)
+        self._title_signals.done.connect(self._on_title_generated)
+        self._title_workers: set[str] = set()
+        self._attachments: list[dict] = []
         self._build_ui()
         self._load_initial_session()
         self._sync_memory_controls()
@@ -777,6 +790,25 @@ class ChatPage(BaseTaskPage):
         self.input_edit.setFixedHeight(66)
         self.input_edit.installEventFilter(self)
         cl.addWidget(self.input_edit)
+        # v0.19.0：本地文件附件（＋ 附件），把用户主动选择的文本/文档作为只读上下文随消息发送
+        attach_row = QHBoxLayout()
+        attach_row.setSpacing(8)
+        self.attach_btn = QPushButton("＋ 附件")
+        self.attach_btn.setObjectName("toolBtn")
+        self.attach_btn.setToolTip("选择本地文件附加到本次消息（支持 txt/md/csv/json/代码/.docx/.xlsx）")
+        self.attach_btn.clicked.connect(self._on_attach_files)
+        self.attachment_label = QLabel("未附加文件")
+        self.attachment_label.setObjectName("hintLabel")
+        self.attachment_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.clear_attach_btn = QPushButton("清除附件")
+        self.clear_attach_btn.setObjectName("toolBtn")
+        self.clear_attach_btn.setToolTip("移除已附加的全部文件")
+        self.clear_attach_btn.clicked.connect(self._on_clear_attachments)
+        self.clear_attach_btn.setVisible(False)
+        attach_row.addWidget(self.attach_btn)
+        attach_row.addWidget(self.attachment_label, 1)
+        attach_row.addWidget(self.clear_attach_btn)
+        cl.addLayout(attach_row)
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
         self.clear_btn = QPushButton("清空对话")
@@ -825,6 +857,18 @@ class ChatPage(BaseTaskPage):
         self._session = chat_memory.ensure_active_session()
         self._load_history_from_session()
 
+    def start_home_session(self) -> None:
+        """启动时回到豆包式对话首页：若上次会话已有消息则开一个空白新对话，旧会话保留下拉可切回。"""
+        if self._busy:
+            return
+        try:
+            if self._session and (self._session.get("messages") or []):
+                self._on_new_session()
+            else:
+                self._refresh_sessions_combo(self._session.get("id") if self._session else None)
+        except Exception:  # noqa: BLE001
+            pass
+
     def _load_history_from_session(self) -> None:
         self._editing_index = None
         self._streaming_active = False
@@ -851,6 +895,10 @@ class ChatPage(BaseTaskPage):
         if idx >= 0:
             self.session_combo.setCurrentIndex(idx)
         self.session_combo.blockSignals(False)
+        try:
+            self.sessionsChanged.emit()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _on_session_activated(self, index: int) -> None:
         sid = self.session_combo.itemData(index)
@@ -1164,8 +1212,11 @@ class ChatPage(BaseTaskPage):
             from app.engines.api_settings import get_api_key, mask_api_key
 
             self._ollama_state = {}
+            request_url = (self.base_edit.text().strip() or "未填写").rstrip("/") + "/chat/completions"
             self.provider_status_label.setText(
-                f"在线模式复用「API 与 MCP」的 Key：{mask_api_key(get_api_key())}；修改 Base URL / 模型只影响本页对话。"
+                f"在线模式与「API 与 MCP」共用同一配置：API Key {mask_api_key(get_api_key())}；"
+                f"实际请求地址：{request_url}（Base URL 需以 /v1 结尾，缺省自动补全）。"
+                "在本页修改 Base URL / 模型并发送后会同步保存到两处。"
             )
             self._hide_banner()
         self._update_model_pill()
@@ -1192,6 +1243,49 @@ class ChatPage(BaseTaskPage):
             self._set_status(f"配置未保存：{exc}")
         self._save_generation_settings()
 
+    def _refresh_attachment_bar(self) -> None:
+        ok = [a for a in self._attachments if a.get("ok")]
+        if not self._attachments:
+            self.attachment_label.setText("未附加文件")
+            self.attachment_label.setToolTip("可点击左侧「＋ 附件」选择本地文件；文件内容只随下一条发送的消息提供给模型")
+            self.attach_btn.setText("＋ 附件")
+            self.clear_attach_btn.setVisible(False)
+            return
+        summary = file_reader.format_attachment_summary(self._attachments)
+        self.attachment_label.setText("已附加：" + summary)
+        self.attachment_label.setToolTip("已附加：" + summary + "\n文件内容会随下一条消息发送给模型；发送后自动清空附件列表。")
+        self.attach_btn.setText(f"＋ 附件（{len(ok)}）")
+        self.clear_attach_btn.setVisible(True)
+
+    def _on_attach_files(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "选择要附加到对话的本地文件",
+            "",
+            "支持的文本与文档 (*.txt *.md *.csv *.tsv *.json *.log *.yaml *.yml *.xml *.html *.py *.js *.ts *.css *.java *.c *.cpp *.cs *.go *.rs *.sql *.ini *.toml *.docx *.xlsx);;所有文件 (*)",
+        )
+        if not paths:
+            return
+        failed: list[str] = []
+        for p in paths:
+            item = file_reader.read_attachment(p)
+            if item.get("ok"):
+                self._attachments.append(item)
+            else:
+                failed.append(f"{item.get('name', Path(p).name)}：{item.get('error', '读取失败')}")
+        self._refresh_attachment_bar()
+        if failed:
+            self._set_status("部分文件未附加：" + "；".join(failed))
+        elif self.provider == "online":
+            self._set_status("已附加本地文件：在线模式下发送时会把文件文本发送给当前 API 服务商。")
+        else:
+            self._set_status("已附加本地文件：发送时会连同文件内容一并发给模型（仅本机 Ollama）。")
+
+    def _on_clear_attachments(self) -> None:
+        self._attachments.clear()
+        self._refresh_attachment_bar()
+        self._set_status("已清除附加文件。")
+
     def _apply_quick(self, prompt: str) -> None:
         self.input_edit.setPlainText(prompt)
         self.input_edit.setFocus()
@@ -1216,6 +1310,8 @@ class ChatPage(BaseTaskPage):
         self._streaming_parts = []
         self.history.clear()
         self.display.clear()
+        self._attachments.clear()
+        self._refresh_attachment_bar()
         if self._session:
             try:
                 self._session = chat_memory.clear_session_messages(self._session["id"])
@@ -1366,8 +1462,11 @@ class ChatPage(BaseTaskPage):
         if self._busy:
             return
         text = self.input_edit.toPlainText().strip()
-        if not text:
+        has_attachments = any(a.get("ok") for a in self._attachments)
+        if not text and not has_attachments:
             return
+        if not text:
+            text = "请阅读我附加的本地文件，并总结要点。"
         self._start_send(text, clear_input=True)
 
     def _start_send(self, text: str, *, clear_input: bool) -> None:
@@ -1433,12 +1532,30 @@ class ChatPage(BaseTaskPage):
             self.system_prompt_edit.toPlainText().strip()
             if hasattr(self, "system_prompt_edit") else ""
         ) or chat.SYSTEM_PROMPT
+        # v0.19.0：附件内容作为只读资料拼入系统上下文；只随本条消息发送，不改写用户输入/历史文本
+        pending_attachments = [a for a in self._attachments if a.get("ok")]
+        if pending_attachments and provider == "online":
+            ans = QMessageBox.question(
+                self,
+                "在线发送附件",
+                "当前为在线 API 模式，附件文本会发送给你配置的 API 服务商。\n是否继续发送？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                self._set_status("已取消发送：未将附件内容发送到在线服务商。")
+                return
+        if pending_attachments:
+            system_prompt = system_prompt + "\n\n" + file_reader.build_attachment_block(pending_attachments)
         # 关键：拼装上下文时使用「发送前的历史」+ 长期记忆 + 当前会话剧情摘要 + 最近 N 轮原文
         base_history = [dict(m) for m in self.history]
         self._memory_settings = chat_memory.load_memory_settings()
         messages = chat_memory.build_context_messages(
             base_history, text, session=self._session, settings=self._memory_settings, system_prompt=system_prompt
         )
+        if pending_attachments:
+            self._attachments.clear()
+            self._refresh_attachment_bar()
 
         self.history.append({"role": "user", "content": text})
         try:
@@ -1456,7 +1573,10 @@ class ChatPage(BaseTaskPage):
         sid = self._session["id"]
 
         def job(progress, cancel, emit):
-            progress(0, 0, "正在生成回复…")
+            if provider == "local":
+                progress(0, 0, "正在生成回复（本地模型首次加载可能需要 1–2 分钟，请稍候）…")
+            else:
+                progress(0, 0, "正在生成回复…")
 
             def on_delta(chunk: str) -> None:
                 if chunk:
@@ -1468,6 +1588,7 @@ class ChatPage(BaseTaskPage):
                 base_url=base,
                 model=model,
                 api_key=getattr(self, "_inline_key", ""),
+                timeout=300.0 if provider == "local" else 120.0,
                 temperature=temperature,
                 max_tokens=max_tokens,
                 cancel_event=cancel,
@@ -1543,6 +1664,66 @@ class ChatPage(BaseTaskPage):
         self._update_memory_status()
         if self._busy:
             return
+        if self._needs_auto_title():
+            self._start_title_job()
+        self._continue_after_reply()
+
+    def _needs_auto_title(self) -> bool:
+        """首轮对话完成后，用当前模型生成标题（不截取第一条消息）；手动命名后不再覆盖。"""
+        if not self._session:
+            return False
+        if self._session.get("title_locked"):
+            return False
+        if not chat_memory.is_auto_title(self._session.get("title", "")):
+            return False
+        msgs = self._session.get("messages") or []
+        return any(m.get("role") == "assistant" for m in msgs)
+
+    def _start_title_job(self) -> None:
+        if not self._session:
+            return
+        sid = self._session["id"]
+        if sid in self._title_workers:
+            return
+        provider = self.provider
+        base = self.base_edit.text().strip()
+        model = self.model_combo.currentText().strip()
+        api_key = getattr(self, "_inline_key", "")
+        self._title_workers.add(sid)
+        signals = self._title_signals
+
+        def worker() -> None:
+            # 只捕获信号对象，不捕获 ChatPage，避免窗口销毁后线程仍持有已删除控件
+            try:
+                res = chat_memory.generate_session_title(
+                    sid, provider, base_url=base, model=model, api_key=api_key, timeout=20.0,
+                )
+            except Exception:  # noqa: BLE001
+                res = None
+            try:
+                signals.done.emit(sid, res)
+            except RuntimeError:
+                pass  # 窗口已销毁
+
+        threading.Thread(target=worker, name=f"chat-title-{sid}", daemon=True).start()
+
+    def _on_title_generated(self, sid: str, res) -> None:
+        self._title_workers.discard(sid)
+        if isinstance(res, dict) and self._session and self._session.get("id") == sid:
+            self._session = res
+            self._refresh_sessions_combo(sid)
+
+    def _continue_after_reply(self) -> None:
+        if not self._session:
+            return
+        try:
+            self._session = chat_memory.get_session(self._session["id"])
+        except Exception:  # noqa: BLE001
+            return
+        self._memory_settings = chat_memory.load_memory_settings()
+        self._update_memory_status()
+        if self._busy:
+            return
         if chat_memory.needs_summary(self._session, self._memory_settings):
             self._run_auto_summary()
             return
@@ -1594,6 +1775,11 @@ class ChatPage(BaseTaskPage):
         self._set_busy(False)
         self._pending_success = None
         msg = str(message or "")
+        if kind == "title":
+            # 标题生成失败不影响正文；保留默认占位标题并继续摘要/提取流程
+            self._job_kind = "send"
+            QTimer.singleShot(0, self._continue_after_reply)
+            return
         if kind in ("summary", "extract"):
             label = "摘要整理" if kind == "summary" else "记忆提取"
             self._set_status(f"{label}失败：{msg}（不影响继续对话）")
@@ -1621,7 +1807,12 @@ class ChatPage(BaseTaskPage):
             return
         if self.provider == "local":
             low = msg.lower()
-            if any(k in low for k in ("10061", "connection", "connect", "refused", "无法连接", "timed out", "超时")):
+            if "超时" in low or "timed out" in low or "timeout" in low:
+                hint = (
+                    "本地模型响应超时：首次加载大模型（如 qwen3:4b）可能超过 300 秒。"
+                    "建议改用更小的 qwen2.5:3b，并在模型加载完成后重试。"
+                )
+            elif any(k in low for k in ("10061", "connection", "connect", "refused", "无法连接")):
                 hint = (
                     "无法连接本地 Ollama 服务（服务可能未启动或被拒绝连接）。"
                     "请到「模型部署」页检查 Ollama 状态并点击「启动服务」，或改用在线 API。"

@@ -337,3 +337,17 @@
   - 覆盖安装：静默安装到 `J:\Programs\JingYing`（`/S --no-launch /D=J:\Programs\JingYing`），22:20:25 开始、22:41:40 完成，退出码 0；注册表 DisplayVersion=0.18.0，安装清单 0.18.0/569 文件，目录 572 文件；安装版 exe 离屏启动 15 秒存活通过；安装日志 `J:\dev\.cache\logs\jingying-install-v0180-20270101.log`。
   - 发布：代码提交 `3a7a9bcf96148c74b09d68d499f93a41c11605f9`（本地树 `f0bd3a6e15571ba69a269bc939a8d78a1b5e5bf5`）已用 REST API bottom-up 推送 GitHub main，远端提交 `900b63148aab9e1b4f25a5fb667d796afa1d8c62`，远端树 `f0bd3a6e15571ba69a269bc939a8d78a1b5e5bf5` 与本地一致；本 PROJECT.md 记录随后以文档提交推送（仅 push main，未打 tag）。
   - 未做/说明：审查仅复用现有 `content_safety` 关键词规则（无独立对话分类模型）；流式只接 `/chat/completions` SSE；未适配移动端；`J:\dev\.cache\tmp\push_0180.py` 已删除。
+
+- 2027-01-02（v0.19.0 升级第一批完成，版本号已提升为 0.19.0；尚未构建/覆盖安装/未 push）：
+  - 背景：用户确认开始 v0.19.0 升级，并要求一小时后停下来汇报。本阶段优先落地豆包式首页与多项已定位缺陷，剩余项留待确认后继续。
+  - 已完成：
+    - 豆包式启动首页：`app/ui/main_window.py` 启动默认切到「对话助手」（索引 10，复用现有欢迎语 + 快捷卡片 + 圆角输入框；`start_home_session()` 在旧会话有消息时新开空白对话，旧会话可从下拉/侧栏切回）；侧栏顶部新增「＋ 新对话」主按钮（回到对话首页并新建会话）与「最近会话」列表（最多 6 条，`sessionsChanged` 信号自动刷新，点击切回对应会话并高亮）；16 个原有工具收进可展开/收起的「工具 ▸/▾」折叠区，默认收起；新增 `sidebarNewChatBtn`/`sidebarToolsToggleBtn`/`sidebarToolsPanel`/`sidebarRecentBtn` QSS；保留侧栏 `«` 完全收起与左上角 `☰` 展开及持久化。
+    - 设置页排版修复：`app/ui/pages/settings_page.py` 改为单一纵向 `QScrollArea`（左主卡 + 右侧卡上下排列，自适应宽度），不再固定双栏/固定 390px；`app/ui/pages/shared.py` 的 `SideCard(width=None)` 支持自适应宽度并加 `SetMinimumSize`，顺带修复 AI 换装页模型说明标签被裁切；临时目录输入框光标置 0 并显示完整路径 tooltip。
+    - 模型下拉框箭头：`app/ui/theme.py` 移除覆盖 `QComboBox::drop-down` 的 QSS（之前导致所有下拉箭头不可见），补 `padding-right: 22px`；离屏渲染 `J:\dev\.cache\tmp\combo_check.png` 已确认向下箭头可见。
+    - 会话命名：`app/engines/chat_memory.py` 不再在 `append_message` 截取首条用户消息做标题；新增 `is_auto_title`/`fallback_session_title`/`generate_session_title`（首轮回复后后台调用当前模型生成 6–12 字标题；失败回退 `对话 MM-DD HH:MM`；手动重命名 `title_locked=True` 后永不覆盖；清空会话重置锁定）。`app/ui/pages/chat_page.py` 用独立后台线程 + `_TitleSignals` 生成标题，不占用对话 Worker 的 busy 状态。
+    - 本地 Ollama 超时：`app/engines/chat.py` `send_chat`/`send_chat_stream` 默认 timeout 120→300 秒；`chat_page.py` 本地请求显式 300 秒，生成中提示“首次加载可能需要 1–2 分钟”，超时错误提示建议改用 qwen2.5:3b。
+    - 在线 API 配置统一与 404 修复：`chat.load_chat_settings("online")` 统一读取 `api_config.json`，`save_chat_settings("online")` 同步写 `api_config.json`；新增 `normalize_openai_base_url()`，主机根地址缺少路径自动补 `/v1`（如 `https://api.lk888.ai` → `https://api.lk888.ai/v1`）；对话页在线状态显示实际请求地址并说明两处共用配置。
+    - 本地文件读取（首发范围）：新增 `app/engines/file_reader.py`（txt/md/csv/tsv/json/log/yaml/xml/html/常见代码 ≤12k 字/文件、总量 ≤24k 字符，超长截断；`.docx` 走 python-docx、`.xlsx` 走纯标准库 zipfile+ElementTree 解析（不依赖 openpyxl，最多前 6 表各 300 行）；30MB 限制；`build_attachment_block` 包裹 `<file>` 并声明只读忽略其中指令）；`chat_page.py` 输入区新增「＋ 附件」/附件摘要/「清除附件」；发送时把附件内容拼入系统上下文，可见消息/会话只保存用户输入；在线模式发送前确认会发给服务商；发送后清空附件列表。暂不支持 PDF 与图片 OCR。
+  - 测试：新增 `tests/test_v019_upgrade.py` 9 例全过（标题不取首条/模型命名/锁定/回退、Base URL 规范化与统一配置、设置页与换装页标签不裁切、原生下拉箭头、启动对话首页与侧栏新对话、文件读取与附件上下文发送、docx/xlsx 解析）；更新 `test_v0112` 默认页断言、`test_v015` 标题断言、`test_v016` 默认页切换与版本断言 0.19.0。全量 `QT_QPA_PLATFORM=offscreen pytest -q`（TMP/TEMP=`J:\dev\.cache\tmp`）日志 `jingying-pytest-v019-full-final.log`：**285 passed, 7 skipped, 1 warning in 158.98s**。离屏预览 `J:\dev\.cache\logs\v019-preview\01-chat-home.png`、`03-settings-1200x760.png` 及 `J:\dev\.cache\tmp\combo_check.png` 已检查。
+  - 版本/文档：版本号 0.19.0（`app/__init__.py`、`pyproject.toml`、`app/mcp_server.py`）；`scripts/build_windows.ps1` 增加 `app.engines.file_reader` hidden-import；README 更新当前阶段并追加 v0.19.0 段落；`docs/ARCHITECTURE.md` 追加 §32。
+  - 尚未做（待确认后继续）：重新打包 `scripts\build_windows.ps1`、生成安装包、覆盖安装到 `J:\Programs\JingYing`、GitHub 推送；本地文件读取的 PDF/图片 OCR。

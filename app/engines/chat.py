@@ -73,6 +73,22 @@ def _settings():
         return None
 
 
+def normalize_openai_base_url(base_url: str) -> str:
+    """规范化 OpenAI 兼容 Base URL：主机根地址缺少路径时补 /v1，避免请求 /chat/completions 404。"""
+    base = str(base_url or "").strip().rstrip("/")
+    if not base:
+        return base
+    try:
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(base)
+        if parts.scheme and parts.netloc and parts.path in ("", "/"):
+            return base + "/v1"
+    except Exception:  # noqa: BLE001
+        pass
+    return base
+
+
 def load_chat_settings(provider: str = "local") -> dict:
     pid = normalize_provider(provider)
     info = provider_info(pid)
@@ -87,11 +103,10 @@ def load_chat_settings(provider: str = "local") -> dict:
         if not base.endswith("/v1"):
             base += "/v1"
     else:
+        # v0.19.0：在线对话与「API 与 MCP」共用同一份 api_config.json，避免两处配置不一致
         cfg = api_settings.load_api_config()
-        if not s or not s.value(f"chat/base/{pid}", ""):
-            base = cfg.get("base_url") or base
-        if not s or not s.value(f"chat/model/{pid}", ""):
-            model = cfg.get("model") or model
+        base = normalize_openai_base_url(cfg.get("base_url") or base)
+        model = cfg.get("model") or model
     return {"provider": pid, "base_url": base.rstrip("/"), "model": model}
 
 
@@ -99,6 +114,8 @@ def save_chat_settings(provider: str, base_url: str, model: str) -> dict:
     pid = normalize_provider(provider)
     base = (base_url or "").strip().rstrip("/")
     model = (model or "").strip()
+    if pid == "online":
+        base = normalize_openai_base_url(base)
     if base and not base.lower().startswith("https://") and not base.startswith("http://127.0.0.1") and not base.startswith("http://localhost"):
         raise ValueError("Base URL 必须使用 https://（仅本机 localhost/127.0.0.1 允许 http）。")
     s = _settings()
@@ -106,6 +123,11 @@ def save_chat_settings(provider: str, base_url: str, model: str) -> dict:
         s.setValue(f"chat/base/{pid}", base)
         s.setValue(f"chat/model/{pid}", model)
         s.sync()
+    if pid == "online" and base and model:
+        try:
+            api_settings.save_api_config({"base_url": base, "model": model})
+        except Exception:  # noqa: BLE001
+            pass
     return {"provider": pid, "base_url": base, "model": model}
 
 
@@ -245,14 +267,16 @@ def send_chat(
     base_url: str = "",
     api_key: str = "",
     model: str = "",
-    timeout: float = 120.0,
+    timeout: float = 300.0,
     temperature: float = 0.3,
     max_tokens: int = 1024,
 ) -> str:
     """发送完整消息列表并返回助手回复文本。"""
     pid = normalize_provider(provider)
     cfg = load_chat_settings(pid)
-    base = (base_url or cfg["base_url"]).strip()
+    base = (base_url or cfg["base_url"]).strip().rstrip("/")
+    if pid == "online":
+        base = normalize_openai_base_url(base)
     mdl = (model or cfg["model"]).strip()
     key = (api_key or "").strip()
     if not mdl:
@@ -300,7 +324,7 @@ def send_chat_stream(
     base_url: str = "",
     api_key: str = "",
     model: str = "",
-    timeout: float = 120.0,
+    timeout: float = 300.0,
     temperature: float = 0.3,
     max_tokens: int = 2048,
     cancel_event=None,
@@ -314,6 +338,8 @@ def send_chat_stream(
     pid = normalize_provider(provider)
     cfg = load_chat_settings(pid)
     base = (base_url or cfg["base_url"]).strip().rstrip("/")
+    if pid == "online":
+        base = normalize_openai_base_url(base)
     mdl = (model or cfg["model"]).strip()
     key = (api_key or "").strip()
     if not base:
@@ -437,6 +463,7 @@ __all__ = [
     "list_models",
     "load_chat_settings",
     "load_generation_settings",
+    "normalize_openai_base_url",
     "normalize_provider",
     "ollama_status",
     "parse_stream_delta",

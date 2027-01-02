@@ -187,6 +187,7 @@ def test_global_shortcuts_and_help_dialog(qtbot, monkeypatch) -> None:
 
 def test_page_scoped_shortcut_custom_and_toggle(qtbot, monkeypatch) -> None:
     window = _show_window(qtbot)
+    window._switch_page(0)  # v0.19.0 默认首页为对话助手，本用例验证去水印页快捷键
     assert window.pages.currentIndex() == 0
     mgr = window.shortcut_manager
 
@@ -386,4 +387,4 @@ def test_settings_page_shortcut_card_syncs_manager(qtbot) -> None:
 
 
 def test_version_bumped() -> None:
-    assert __version__ == "0.18.0"
+    assert __version__ == "0.19.0"

@@ -181,6 +181,7 @@ def _normalize_session(raw: dict) -> dict:
     return {
         "id": str(raw.get("id") or _new_id("s_")),
         "title": str(raw.get("title") or "新对话").strip() or "新对话",
+        "title_locked": bool(raw.get("title_locked", False)),
         "created_at": str(raw.get("created_at") or _now()),
         "updated_at": str(raw.get("updated_at") or _now()),
         "messages": msgs,
@@ -213,7 +214,8 @@ def _save_sessions_doc(doc: dict) -> None:
 
 def _session_brief(s: dict) -> dict:
     return {
-        "id": s["id"], "title": s["title"], "created_at": s["created_at"], "updated_at": s["updated_at"],
+        "id": s["id"], "title": s["title"], "title_locked": bool(s.get("title_locked", False)),
+        "created_at": s["created_at"], "updated_at": s["updated_at"],
         "message_count": len(s.get("messages") or []),
         "summary_cursor": int(normalize_summary(s.get("summary"))["cursor"]),
     }
@@ -280,6 +282,7 @@ def rename_session(session_id: str, title: str) -> dict:
         for s in doc["sessions"]:
             if s["id"] == session_id:
                 s["title"] = new_title
+                s["title_locked"] = True
                 s["updated_at"] = _now()
                 _save_sessions_doc(doc)
                 return copy.deepcopy(s)
@@ -300,11 +303,86 @@ def delete_session(session_id: str) -> dict:
         return copy.deepcopy(next(s for s in doc["sessions"] if s["id"] == doc["active_id"]))
 
 
-def _auto_title_from_text(text: str) -> str:
+def is_auto_title(title: str) -> bool:
+    """判断标题是否仍为系统默认占位（可由模型自动命名覆盖）。"""
+    t = str(title or "").strip()
+    return (not t) or t == "新对话" or t.startswith("新对话 ") or t.startswith("对话 ")
+
+
+def fallback_session_title(session: dict | None = None) -> str:
+    """不读取对话内容的安全默认标题（模型不可用/超时时使用）。"""
+    raw = str((session or {}).get("created_at") or "").strip()
+    try:
+        dt = datetime.fromisoformat(raw) if raw else datetime.now()
+    except Exception:  # noqa: BLE001
+        dt = datetime.now()
+    return f"对话 {dt.strftime('%m-%d %H:%M')}"
+
+
+def _clean_generated_title(text: str) -> str:
     t = re.sub(r"\s+", " ", str(text or "")).strip()
-    if not t:
-        return "新对话"
-    return t[:18] + ("…" if len(t) > 18 else "")
+    t = t.strip("\"'“”‘’`#*《》[]()（）【】")
+    t = re.sub(r"^(标题|会话标题|话题)\s*[:：]\s*", "", t)
+    t = re.sub(r"[。.!！?？,，;；:：]+$", "", t).strip()
+    return t[:24]
+
+
+def generate_session_title(
+    session_id: str,
+    provider: str,
+    *,
+    base_url: str = "",
+    model: str = "",
+    api_key: str = "",
+    timeout: float = 20.0,
+) -> dict:
+    """首轮回复后由当前模型为会话生成简短标题，不直接截取第一条用户消息。
+
+    手动重命名过的会话（title_locked=True）永不被覆盖；模型失败/返回空时回退为
+    「对话 MM-DD HH:MM」占位标题，同样不暴露首条消息内容。
+    """
+    session = get_session(session_id)
+    if session.get("title_locked") or not is_auto_title(session.get("title", "")):
+        return session
+    msgs = session.get("messages") or []
+    if not msgs:
+        return session
+    excerpt = []
+    for m in msgs[:4]:
+        role = "用户" if m.get("role") == "user" else "助手"
+        excerpt.append(f"{role}：{str(m.get('content') or '')[:300]}")
+    prompt = (
+        "请为下面这段对话起一个简短的中文话题标题，要求 6 到 12 个汉字，"
+        "只输出标题本身，不要引号、序号或解释。\n\n" + "\n".join(excerpt)
+    )
+    new_title = ""
+    try:
+        reply = chat.send_chat(
+            provider,
+            [{"role": "user", "content": prompt}],
+            base_url=base_url,
+            model=model,
+            api_key=api_key,
+            timeout=timeout,
+            temperature=0.3,
+            max_tokens=48,
+        )
+        new_title = _clean_generated_title(reply)
+    except Exception:  # noqa: BLE001
+        new_title = ""
+    if not new_title:
+        new_title = fallback_session_title(session)
+    with _LOCK:
+        doc = _load_sessions_doc()
+        for s in doc["sessions"]:
+            if s["id"] == session_id:
+                if s.get("title_locked") or not is_auto_title(s.get("title", "")):
+                    return copy.deepcopy(s)
+                s["title"] = new_title
+                s["updated_at"] = _now()
+                _save_sessions_doc(doc)
+                return copy.deepcopy(s)
+    raise KeyError(f"会话不存在：{session_id}")
 
 
 def append_message(session_id: str, role: str, content: str) -> dict:
@@ -317,8 +395,8 @@ def append_message(session_id: str, role: str, content: str) -> dict:
         doc = _load_sessions_doc()
         for s in doc["sessions"]:
             if s["id"] == session_id:
-                if s["title"] in ("新对话", "") and role == "user":
-                    s["title"] = _auto_title_from_text(text)
+                # v0.19.0：不再直接截取第一条用户消息作为会话名；
+                # 首轮回复完成后由 generate_session_title() 调用模型生成，失败回退占位标题。
                 s["messages"].append({"role": role, "content": text, "ts": _now()})
                 s["updated_at"] = _now()
                 _save_sessions_doc(doc)
@@ -395,6 +473,7 @@ def clear_session_messages(session_id: str) -> dict:
                 s["messages"] = []
                 s["summary"] = empty_summary()
                 s["title"] = "新对话"
+                s["title_locked"] = False
                 s["updated_at"] = _now()
                 _save_sessions_doc(doc)
                 return copy.deepcopy(s)
@@ -828,6 +907,11 @@ __all__ = [
     "get_active_session_id",
     "get_session",
     "list_memories",
+    "fallback_session_title",
+    "generate_session_title",
+    "get_active_session",
+    "get_active_session_id",
+    "is_auto_title",
     "list_sessions",
     "load_memory_settings",
     "make_extract_messages",

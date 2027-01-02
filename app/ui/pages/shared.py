@@ -13,9 +13,11 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLayout,
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -49,13 +51,17 @@ class MainCard(QFrame):
 
 
 class SideCard(QFrame):
-    def __init__(self, parent=None, width: int = 330) -> None:
+    def __init__(self, parent=None, width: int | None = 330) -> None:
         super().__init__(parent)
         self.setObjectName("sideCard")
-        self.setFixedWidth(width)
+        # width=None 表示自适应宽度（用于整页可滚动布局，避免窄窗口固定宽度裁切）
+        if width is not None:
+            self.setFixedWidth(width)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self.body = QVBoxLayout(self)
         self.body.setContentsMargins(16, 16, 16, 14)
         self.body.setSpacing(9)
+        self.body.setSizeConstraint(QLayout.SizeConstraint.SetMinimumSize)
 
 
 def section_label(text: str) -> QLabel:

@@ -165,6 +165,17 @@ class MainWindow(QMainWindow):
         self._sync_mode_buttons()
         self._refresh_actions()
         self._set_status("拖入图片或视频，或在右上角点击「打开文件」。")
+        # v0.19.0：启动默认进入豆包式对话首页（欢迎语 + 输入框），工具从侧栏「工具」展开或「新对话」进入
+        home_idx = self._nav_index_by_title["对话助手"]
+        self._switch_page(home_idx)
+        home_page = self._ensure_page(home_idx)
+        home_hook = getattr(home_page, "start_home_session", None)
+        if callable(home_hook):
+            try:
+                home_hook()
+            except Exception:  # noqa: BLE001
+                logger.exception("初始化对话首页失败")
+        self._connect_sidebar_chat(home_page)
 
     # ---------- 界面搭建 ----------
     def _build_ui(self) -> None:
@@ -200,7 +211,30 @@ class MainWindow(QMainWindow):
         brand_row.addWidget(self.sidebar_collapse_btn, 0, Qt.AlignmentFlag.AlignTop)
         sb.addLayout(brand_row)
         sb.addWidget(brand_sub)
-        sb.addSpacing(14)
+        sb.addSpacing(12)
+        # 豆包式入口：顶部「新对话」按钮（v0.19.0）
+        self.sidebar_new_chat_btn = QPushButton("＋ 新对话")
+        self.sidebar_new_chat_btn.setObjectName("sidebarNewChatBtn")
+        self.sidebar_new_chat_btn.setToolTip("回到对话首页并新建一个会话")
+        self.sidebar_new_chat_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sidebar_new_chat_btn.clicked.connect(self._on_sidebar_new_chat)
+        sb.addWidget(self.sidebar_new_chat_btn)
+        sb.addSpacing(8)
+        # 最近会话（豆包式侧栏，最多显示 6 条，点击切回对应会话）
+        recent_title = QLabel("最近会话")
+        recent_title.setObjectName("groupLabel")
+        sb.addWidget(recent_title)
+        self.sidebar_recent_panel = QWidget()
+        self.sidebar_recent_panel.setObjectName("sidebarRecentPanel")
+        self.sidebar_recent_layout = QVBoxLayout(self.sidebar_recent_panel)
+        self.sidebar_recent_layout.setContentsMargins(0, 0, 0, 0)
+        self.sidebar_recent_layout.setSpacing(2)
+        self.sidebar_recent_empty = QLabel("暂无会话")
+        self.sidebar_recent_empty.setObjectName("hintLabel")
+        self.sidebar_recent_layout.addWidget(self.sidebar_recent_empty)
+        sb.addWidget(self.sidebar_recent_panel)
+        self._sidebar_chat_connected = False
+        sb.addSpacing(10)
         self._nav_group = QButtonGroup(self)
         self._nav_group.setExclusive(True)
         self.nav_buttons: list[QPushButton] = []
@@ -234,10 +268,24 @@ class MainWindow(QMainWindow):
             ("系统", [11, 12, 13]),
         ]
         self._nav_index_by_title = {t: i for i, t in enumerate(self._page_titles)}
+        # 工具区可折叠（默认收起，保持侧栏像豆包一样以对话为主）
+        self.sidebar_tools_toggle = QPushButton("工具 ▸")
+        self.sidebar_tools_toggle.setObjectName("sidebarToolsToggleBtn")
+        self.sidebar_tools_toggle.setCheckable(True)
+        self.sidebar_tools_toggle.setChecked(False)
+        self.sidebar_tools_toggle.setToolTip("展开/收起全部工作台工具")
+        self.sidebar_tools_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sidebar_tools_toggle.toggled.connect(self._on_sidebar_tools_toggled)
+        sb.addWidget(self.sidebar_tools_toggle)
+        self.sidebar_tools_panel = QWidget()
+        self.sidebar_tools_panel.setObjectName("sidebarToolsPanel")
+        tools_lay = QVBoxLayout(self.sidebar_tools_panel)
+        tools_lay.setContentsMargins(0, 0, 0, 0)
+        tools_lay.setSpacing(3)
         for group_name, indices in nav_groups:
             gl = QLabel(group_name)
             gl.setObjectName("groupLabel")
-            sb.addWidget(gl)
+            tools_lay.addWidget(gl)
             for i in indices:
                 title = self._page_titles[i]
                 btn = QPushButton(title)
@@ -249,9 +297,11 @@ class MainWindow(QMainWindow):
                 while len(self.nav_buttons) <= i:
                     self.nav_buttons.append(None)  # type: ignore[arg-type]
                 self.nav_buttons[i] = btn
-                sb.addWidget(btn)
+                tools_lay.addWidget(btn)
             if group_name != "系统":
-                sb.addSpacing(2)
+                tools_lay.addSpacing(2)
+        self.sidebar_tools_panel.setVisible(False)
+        sb.addWidget(self.sidebar_tools_panel)
         sb.addStretch(1)
         self.recent_btn = QPushButton("最近文件")
         self.recent_btn.setObjectName("navBtn")
@@ -623,6 +673,90 @@ class MainWindow(QMainWindow):
         self._set_sidebar_collapsed(self._load_sidebar_collapsed(), persist=False)
 
     # ---------- 侧栏收起 / 展开（v0.17.0） ----------
+    def _on_sidebar_tools_toggled(self, checked: bool) -> None:
+        self.sidebar_tools_panel.setVisible(bool(checked))
+        self.sidebar_tools_toggle.setText("工具 ▾" if checked else "工具 ▸")
+
+    def _connect_sidebar_chat(self, page=None) -> None:
+        """连接对话页的会话变化信号并刷新侧栏「最近会话」。"""
+        try:
+            if page is None:
+                idx = self._nav_index_by_title.get("对话助手")
+                page = self._ensure_page(idx) if idx is not None else None
+            if page is not None and not self._sidebar_chat_connected:
+                sig = getattr(page, "sessionsChanged", None)
+                if sig is not None:
+                    sig.connect(self._refresh_sidebar_recent_sessions)
+                    self._sidebar_chat_connected = True
+            self._refresh_sidebar_recent_sessions()
+        except Exception:  # noqa: BLE001
+            logger.exception("刷新侧栏最近会话失败")
+
+    def _refresh_sidebar_recent_sessions(self, *_args) -> None:
+        if not hasattr(self, "sidebar_recent_layout"):
+            return
+        from app.engines import chat_memory
+
+        layout = self.sidebar_recent_layout
+        while layout.count():
+            item = layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        try:
+            sessions = chat_memory.list_sessions()[:6]
+        except Exception:  # noqa: BLE001
+            sessions = []
+        if not sessions:
+            empty = QLabel("暂无会话")
+            empty.setObjectName("hintLabel")
+            layout.addWidget(empty)
+            return
+        active_id = ""
+        try:
+            active_id = str(chat_memory.get_active_session_id() or "")
+        except Exception:  # noqa: BLE001
+            pass
+        for s in sessions:
+            title = str(s.get("title") or "新对话")
+            shown = title if len(title) <= 13 else title[:12] + "…"
+            btn = QPushButton(shown)
+            btn.setObjectName("sidebarRecentBtn")
+            btn.setToolTip(f"{title}\n{s.get('message_count', 0)} 条消息 · {s.get('updated_at', '')}")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            if active_id and s.get("id") == active_id:
+                btn.setProperty("active", True)
+            btn.clicked.connect(lambda checked=False, sid=str(s.get("id")): self._open_sidebar_session(sid))
+            layout.addWidget(btn)
+
+    def _open_sidebar_session(self, session_id: str) -> None:
+        idx = self._nav_index_by_title.get("对话助手")
+        if idx is None:
+            return
+        self._switch_page(idx)
+        page = self._ensure_page(idx)
+        switch = getattr(page, "switch_to_session", None)
+        if callable(switch):
+            try:
+                switch(session_id)
+            except Exception:  # noqa: BLE001
+                logger.exception("切换侧栏会话失败")
+        self._refresh_sidebar_recent_sessions()
+
+    def _on_sidebar_new_chat(self) -> None:
+        idx = self._nav_index_by_title.get("对话助手")
+        if idx is None:
+            return
+        self._set_sidebar_collapsed(False)
+        self._switch_page(idx)
+        page = self._ensure_page(idx)
+        new_session = getattr(page, "_on_new_session", None)
+        if callable(new_session):
+            try:
+                new_session()
+            except Exception:  # noqa: BLE001
+                logger.exception("新建对话失败")
+
     def _load_sidebar_collapsed(self) -> bool:
         try:
             raw = QSettings(THEME_SETTINGS_ORG, THEME_SETTINGS_APP).value("sidebarCollapsed", False)

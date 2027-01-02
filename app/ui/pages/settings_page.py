@@ -220,16 +220,23 @@ class SettingsPage(BaseTaskPage):
             )[0]
         )
 
-        body = QHBoxLayout()
+        # 整页使用单一纵向滚动区，左右卡片上下排列，避免窄窗口固定双栏造成文字裁切/重叠
+        body = QVBoxLayout()
         body.setSpacing(14)
         outer.addLayout(body, 1)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        left = MainCard()
-        scroll.setWidget(left)
+        wrap = QWidget()
+        wrap.setObjectName("scrollBody")
+        col = QVBoxLayout(wrap)
+        col.setContentsMargins(0, 0, 6, 6)
+        col.setSpacing(14)
+        scroll.setWidget(wrap)
         body.addWidget(scroll, 1)
+        left = MainCard()
+        col.addWidget(left)
 
         # 显卡档位与换装模型选择
         left.body.addWidget(section_label("显卡档位与换装模型"))
@@ -360,9 +367,9 @@ class SettingsPage(BaseTaskPage):
             self._add_model_block(left, key=key, title=title, desc=desc, required_by=required_by)
         left.body.addStretch(1)
 
-        # 右侧栏
-        side = SideCard(width=390)
-        body.addWidget(side)
+        # 右侧栏（自适应宽度，跟随整页滚动，不再固定 390px）
+        side = SideCard(width=None)
+        col.addWidget(side)
         side.body.addWidget(section_label("运行环境"))
         self.env_label = QLabel("")
         self.env_label.setObjectName("infoLabel")
@@ -374,7 +381,8 @@ class SettingsPage(BaseTaskPage):
         side.body.addSpacing(4)
         side.body.addWidget(section_label("临时目录"))
         self.temp_edit = QLineEdit(self.current_temp_dir())
-        self.temp_edit.setToolTip("批量和中间文件使用此目录；建议放在空间充足的磁盘（如 J 盘）")
+        self.temp_edit.setCursorPosition(0)
+        self.temp_edit.setToolTip(f"当前临时目录：{self.current_temp_dir()}\n批量和中间文件使用此目录；建议放在空间充足的磁盘（如 J 盘）")
         temp_row = QHBoxLayout()
         temp_row.setSpacing(8)
         self.temp_pick_btn = QPushButton("选择…")

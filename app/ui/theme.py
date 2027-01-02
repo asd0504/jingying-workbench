@@ -55,7 +55,8 @@ QFrame#card {{ border-radius: 14px; }}
 QPushButton#primaryBtn {{ padding: 8px 14px; }}
 QComboBox, QLineEdit, QPlainTextEdit {{ background: {input_bg}; border: 1px solid {border_soft}; border-radius: 7px; padding: 5px 7px; color: {text}; selection-background-color: {selection}; selection-color: {text_strong}; }}
 QComboBox:focus, QLineEdit:focus, QPlainTextEdit:focus {{ border-color: {focus_border}; background: {focus_bg}; }}
-QComboBox::drop-down {{ border: none; width: 20px; }}
+/* 不覆盖 QComboBox::drop-down，保留原生下拉箭头，避免模型等下拉框看起来像普通输入框 */
+QComboBox {{ padding-right: 22px; }}
 QComboBox QAbstractItemView {{ background: {surface}; color: {text}; border: 1px solid {border_soft}; selection-background-color: {selection}; selection-color: {text_strong}; outline: none; }}
 QPlainTextEdit {{ padding: 8px; font-size: 13px; }}
 QTableWidget, QListWidget {{ background: {input_bg}; alternate-background-color: {surface}; border: 1px solid {border}; border-radius: 8px; gridline-color: {border}; outline: none; }}
@@ -108,6 +109,16 @@ QPushButton#sidebarToggleBtn {{ background: transparent; border: 1px solid {bord
 QPushButton#sidebarToggleBtn:hover {{ background: {hover_bg}; border-color: {hover_border}; color: {soft_text}; }}
 QPushButton#sidebarExpandBtn {{ background: {surface}; border: 1px solid {border}; border-radius: 10px; padding: 0px; color: {text_strong}; font-size: 17px; font-weight: 700; }}
 QPushButton#sidebarExpandBtn:hover {{ background: {soft_bg}; border-color: {soft_border}; color: {soft_text}; }}
+/* v0.19.0 豆包式侧栏：新对话入口与可折叠工具区 */
+QPushButton#sidebarNewChatBtn {{ text-align: left; padding: 9px 12px; border-radius: 10px; background: {primary}; border: 1px solid {primary}; color: {on_primary}; font-size: 13px; font-weight: 700; }}
+QPushButton#sidebarNewChatBtn:hover {{ background: {primary_hover}; border-color: {primary_hover}; }}
+QPushButton#sidebarToolsToggleBtn {{ text-align: left; padding: 7px 10px; border-radius: 8px; background: transparent; border: 1px solid transparent; color: {text_muted}; font-size: 12px; font-weight: 600; }}
+QPushButton#sidebarToolsToggleBtn:hover {{ background: {hover_bg}; border-color: {hover_border}; color: {soft_text}; }}
+QWidget#sidebarToolsPanel {{ background: transparent; }}
+QWidget#sidebarRecentPanel {{ background: transparent; }}
+QPushButton#sidebarRecentBtn {{ text-align: left; padding: 6px 9px; border-radius: 8px; background: transparent; border: 1px solid transparent; color: {text_muted}; font-size: 12px; }}
+QPushButton#sidebarRecentBtn:hover {{ background: {hover_bg}; border-color: {hover_border}; color: {soft_text}; }}
+QPushButton#sidebarRecentBtn[active="true"] {{ background: {soft_bg}; border-color: {soft_border}; color: {soft_text}; }}
 """
 
 

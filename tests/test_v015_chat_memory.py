@@ -15,7 +15,8 @@ def test_sessions_crud_persist_and_export(tmp_path: Path) -> None:
     s = cm.create_session("新对话")
     assert cm.get_active_session()["id"] == s["id"]
     s = cm.append_message(s["id"], "user", "雨夜的车站，小林把红围巾递给阿青。\n她没说话。")
-    assert s["title"].startswith("雨夜的车站") and "新对话" != s["title"]
+    # v0.19.0：不再直接截取第一条用户消息作为会话标题
+    assert s["title"] == "新对话" and "雨夜" not in s["title"]
     s = cm.append_message(s["id"], "assistant", "阿青接过围巾，低声说了句谢谢。")
     assert len(s["messages"]) == 2
     assert s["messages"][0]["role"] == "user" and s["messages"][0]["ts"]
