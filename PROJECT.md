@@ -361,4 +361,9 @@
   - 原因：整个侧栏是一个固定宽度、非滚动的 `QVBoxLayout`，展开工具后内容高度超过窗口可用高度（约 900 > 892），Qt 将 `navBtn` 压缩到小于文字高度。
   - 修复：`app/ui/main_window.py` 保留品牌头在侧栏顶部固定，新增 `QScrollArea#sidebarScroll` + `sidebarScrollBody` 承载「新对话 / 最近会话 / 工具折叠区 / 最近文件 / 界面主题 / 设备信息」，`widgetResizable=True`、禁用横向滚动、需要时纵向滚动；16 个导航按钮设 `setMinimumHeight(30)`。`app/ui/theme.py` 增加 `QScrollArea#sidebarScroll` 与 `QWidget#sidebarScrollBody` 透明无边框样式。
   - 验证：`tests/test_v019_upgrade.py` 新增 `test_sidebar_tools_expanded_keep_natural_height_with_scroll`（16 个按钮高度均 ≥30px、任意两按钮不重叠、展开后纵向滚动条可用）；专项 `tests/test_v019_upgrade.py tests/test_v017_chat_ui.py` 16 passed，单测新例 2 passed；全量 `QT_QPA_PLATFORM=offscreen pytest -q` 日志 `jingying-pytest-sidebar-fix-full-2.log`：**286 passed, 7 skipped, 1 warning in 491.28s**。离屏预览 `J:\dev\.cache\logs\v0191-preview\01-sidebar-expanded.png` / `02-sidebar-scrolled-bottom.png` 已检查，展开后按钮 30px 等距排列，滚动可到达底部主题与设备信息。
-  - 状态：仅源码修复并通过测试，尚未重新打包安装包、未覆盖安装、未提交/推送 GitHub。
+  - 状态与发布（2027-01-02 下午，v0.19.1）：
+    - 版本/文档：版本号升至 0.19.1（`app/__init__.py`、`pyproject.toml`、`app/mcp_server.py`、`tests/test_v016_shortcuts.py` 断言）；README 当前阶段与 v0.19.1 段落、`docs/ARCHITECTURE.md` §33 已更新；版本断言与侧栏专项 `3 passed, 8 deselected`。
+    - 构建：`scripts\build_windows.ps1` 完成（日志 `J:\dev\.cache\logs\jingying-build-0191.log`），prune 移除 6344 个文件/缓存目录释放 144.7MB，产物 `dist\JingYing` 569 文件 4.64GB，`file_manifest.json` 与 `dist\release\latest.json` 均为 0.19.1。
+    - 安装包：`scripts\build_installer.ps1` 完成（日志 `J:\dev\.cache\logs\jingying-installer-0191.log`），`dist\净影工作台-0.19.1-安装包.exe` **2,004,004,790 bytes**（1.87GB），SHA256 `8C5D764D94990839F3B8E81A84ABD35BECFABE4D6813A633EB9C96A678499F17`；旧安装包保留。
+    - 覆盖安装：静默安装到 `J:\Programs\JingYing`（`/S /D=J:\Programs\JingYing --no-launch`），15:56:37 开始、16:18:34 完成，退出码 0；注册表 DisplayVersion=0.19.1，安装清单 0.19.1/569 文件，目录 572 文件（4.64GB），无残留临时目录；安装版 exe 离屏启动 15 秒存活通过；安装日志 `J:\dev\.cache\logs\jingying-install-v0191-20270102.log`、退出码 `jingying-install-v0191-exit.txt`。
+    - 发布：提交 `1b795d7`（`v0.19.1: 修复侧栏工具展开后按钮挤压重叠，侧栏内容支持纵向滚动`）已 `git push origin main` 成功；本 PROJECT.md 发布记录随后作为文档提交推送（未打 tag）。
