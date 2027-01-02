@@ -116,6 +116,8 @@ QPushButton#sidebarToolsToggleBtn {{ text-align: left; padding: 7px 10px; border
 QPushButton#sidebarToolsToggleBtn:hover {{ background: {hover_bg}; border-color: {hover_border}; color: {soft_text}; }}
 QWidget#sidebarToolsPanel {{ background: transparent; }}
 QWidget#sidebarRecentPanel {{ background: transparent; }}
+QScrollArea#sidebarScroll {{ background: transparent; border: none; }}
+QWidget#sidebarScrollBody {{ background: transparent; }}
 QPushButton#sidebarRecentBtn {{ text-align: left; padding: 6px 9px; border-radius: 8px; background: transparent; border: 1px solid transparent; color: {text_muted}; font-size: 12px; }}
 QPushButton#sidebarRecentBtn:hover {{ background: {hover_bg}; border-color: {hover_border}; color: {soft_text}; }}
 QPushButton#sidebarRecentBtn[active="true"] {{ background: {soft_bg}; border-color: {soft_border}; color: {soft_text}; }}

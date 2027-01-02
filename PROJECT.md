@@ -356,3 +356,9 @@
     - 覆盖安装：静默安装到 `J:\Programs\JingYing`（`/S /D=J:\Programs\JingYing --no-launch`），13:43:27 开始、14:05:06 完成，退出码 0；注册表 DisplayVersion=0.19.0，安装清单 0.19.0/569 文件，目录 572 文件（4.64GB），无残留临时安装目录；安装版 exe 离屏启动 15 秒存活通过；安装日志 `J:\dev\.cache\logs\jingying-install-v0190-20270102.log`、退出码 `jingying-install-v0190-exit.txt`。
     - 发布：远端 main 原有历史与本地哈希不同但 v0.18.0 基线树一致，本地提交已 `git rebase --onto origin/main aa02c62 main` 重放为 `4cd61d10dd0498e4a6dccf4cfd96dd4ed47d7624`（提交说明 `v0.19.0: 豆包式对话首页、会话自动命名、本地文件附件与界面修复`），随后 `git push origin main` 成功；远端 main 与本地同为 `4cd61d1`，树 `38ee626459a62366a25347826837b930302f13b7`（仅 push main，未打 tag）。
   - 尚未做/说明：本地文件读取仍不支持 PDF 与图片 OCR；侧栏最近会话最多显示 6 条；审查仅复用现有 `content_safety` 关键词规则。
+
+- 2027-01-02（v0.19.0 修补，未打包/未推送）：修复侧栏展开「工具 ▾」后 16 个导航按钮与底部主题区被压扁重叠的问题。
+  - 原因：整个侧栏是一个固定宽度、非滚动的 `QVBoxLayout`，展开工具后内容高度超过窗口可用高度（约 900 > 892），Qt 将 `navBtn` 压缩到小于文字高度。
+  - 修复：`app/ui/main_window.py` 保留品牌头在侧栏顶部固定，新增 `QScrollArea#sidebarScroll` + `sidebarScrollBody` 承载「新对话 / 最近会话 / 工具折叠区 / 最近文件 / 界面主题 / 设备信息」，`widgetResizable=True`、禁用横向滚动、需要时纵向滚动；16 个导航按钮设 `setMinimumHeight(30)`。`app/ui/theme.py` 增加 `QScrollArea#sidebarScroll` 与 `QWidget#sidebarScrollBody` 透明无边框样式。
+  - 验证：`tests/test_v019_upgrade.py` 新增 `test_sidebar_tools_expanded_keep_natural_height_with_scroll`（16 个按钮高度均 ≥30px、任意两按钮不重叠、展开后纵向滚动条可用）；专项 `tests/test_v019_upgrade.py tests/test_v017_chat_ui.py` 16 passed，单测新例 2 passed；全量 `QT_QPA_PLATFORM=offscreen pytest -q` 日志 `jingying-pytest-sidebar-fix-full-2.log`：**286 passed, 7 skipped, 1 warning in 491.28s**。离屏预览 `J:\dev\.cache\logs\v0191-preview\01-sidebar-expanded.png` / `02-sidebar-scrolled-bottom.png` 已检查，展开后按钮 30px 等距排列，滚动可到达底部主题与设备信息。
+  - 状态：仅源码修复并通过测试，尚未重新打包安装包、未覆盖安装、未提交/推送 GitHub。

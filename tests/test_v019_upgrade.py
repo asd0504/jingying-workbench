@@ -104,6 +104,35 @@ def test_mainwindow_opens_chat_home_and_sidebar_new_chat(qtbot, monkeypatch) -> 
     w.close()
 
 
+def test_sidebar_tools_expanded_keep_natural_height_with_scroll(qtbot, monkeypatch) -> None:
+    """展开全部工具时按钮保持自然高度且可纵向滚动，不再被挤压重叠。"""
+    from PySide6.QtCore import QPoint
+
+    from app.engines import chat as chat_engine
+
+    monkeypatch.setattr(chat_engine, "ollama_status", lambda timeout=0.25: {"running": False, "installed": False, "models": []})
+    from app.ui.main_window import MainWindow
+
+    w = MainWindow()
+    qtbot.addWidget(w)
+    w.resize(1362, 892)
+    w.show()
+    qtbot.wait(50)
+    w.sidebar_tools_toggle.setChecked(True)
+    qtbot.wait(60)
+    btns = [b for b in w.nav_buttons if b is not None]
+    assert len(btns) == 16
+    assert all(b.height() >= 30 for b in btns), [b.height() for b in btns]
+    body = w.sidebar_scroll.widget()
+    rects = sorted((b.mapTo(body, QPoint(0, 0)).y(), b.height()) for b in btns)
+    for (y1, h1), (y2, _h2) in zip(rects, rects[1:]):
+        assert y2 >= y1 + h1, (y1, h1, y2)
+    bar = w.sidebar_scroll.verticalScrollBar()
+    assert bar.maximum() > 0, "展开全部工具后应出现纵向滚动条而不是压缩按钮"
+    assert body.height() >= w.sidebar_scroll.viewport().height()
+    w.close()
+
+
 def test_file_reader_text_limit_and_unsupported(tmp_path) -> None:
     from app.engines import file_reader
 

@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSlider,
     QSpinBox,
     QStackedWidget,
@@ -192,7 +193,7 @@ class MainWindow(QMainWindow):
         self.sidebar.setFixedWidth(204)
         sidebar = self.sidebar
         sb = QVBoxLayout(sidebar)
-        sb.setContentsMargins(12, 14, 10, 12)
+        sb.setContentsMargins(12, 14, 6, 12)
         sb.setSpacing(3)
         brand_row = QHBoxLayout()
         brand_row.setSpacing(6)
@@ -211,19 +212,33 @@ class MainWindow(QMainWindow):
         brand_row.addWidget(self.sidebar_collapse_btn, 0, Qt.AlignmentFlag.AlignTop)
         sb.addLayout(brand_row)
         sb.addWidget(brand_sub)
-        sb.addSpacing(12)
+        sb.addSpacing(8)
+        # 侧栏内容可纵向滚动：工具展开或最近会话较多时不再挤压按钮文字
+        self.sidebar_scroll = QScrollArea()
+        self.sidebar_scroll.setObjectName("sidebarScroll")
+        self.sidebar_scroll.setWidgetResizable(True)
+        self.sidebar_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.sidebar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.sidebar_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        sidebar_body = QWidget()
+        sidebar_body.setObjectName("sidebarScrollBody")
+        body = QVBoxLayout(sidebar_body)
+        body.setContentsMargins(0, 0, 5, 0)
+        body.setSpacing(3)
+        self.sidebar_scroll.setWidget(sidebar_body)
+        sb.addWidget(self.sidebar_scroll, 1)
         # 豆包式入口：顶部「新对话」按钮（v0.19.0）
         self.sidebar_new_chat_btn = QPushButton("＋ 新对话")
         self.sidebar_new_chat_btn.setObjectName("sidebarNewChatBtn")
         self.sidebar_new_chat_btn.setToolTip("回到对话首页并新建一个会话")
         self.sidebar_new_chat_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.sidebar_new_chat_btn.clicked.connect(self._on_sidebar_new_chat)
-        sb.addWidget(self.sidebar_new_chat_btn)
-        sb.addSpacing(8)
+        body.addWidget(self.sidebar_new_chat_btn)
+        body.addSpacing(8)
         # 最近会话（豆包式侧栏，最多显示 6 条，点击切回对应会话）
         recent_title = QLabel("最近会话")
         recent_title.setObjectName("groupLabel")
-        sb.addWidget(recent_title)
+        body.addWidget(recent_title)
         self.sidebar_recent_panel = QWidget()
         self.sidebar_recent_panel.setObjectName("sidebarRecentPanel")
         self.sidebar_recent_layout = QVBoxLayout(self.sidebar_recent_panel)
@@ -232,9 +247,9 @@ class MainWindow(QMainWindow):
         self.sidebar_recent_empty = QLabel("暂无会话")
         self.sidebar_recent_empty.setObjectName("hintLabel")
         self.sidebar_recent_layout.addWidget(self.sidebar_recent_empty)
-        sb.addWidget(self.sidebar_recent_panel)
+        body.addWidget(self.sidebar_recent_panel)
         self._sidebar_chat_connected = False
-        sb.addSpacing(10)
+        body.addSpacing(10)
         self._nav_group = QButtonGroup(self)
         self._nav_group.setExclusive(True)
         self.nav_buttons: list[QPushButton] = []
@@ -276,7 +291,7 @@ class MainWindow(QMainWindow):
         self.sidebar_tools_toggle.setToolTip("展开/收起全部工作台工具")
         self.sidebar_tools_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
         self.sidebar_tools_toggle.toggled.connect(self._on_sidebar_tools_toggled)
-        sb.addWidget(self.sidebar_tools_toggle)
+        body.addWidget(self.sidebar_tools_toggle)
         self.sidebar_tools_panel = QWidget()
         self.sidebar_tools_panel.setObjectName("sidebarToolsPanel")
         tools_lay = QVBoxLayout(self.sidebar_tools_panel)
@@ -290,6 +305,7 @@ class MainWindow(QMainWindow):
                 title = self._page_titles[i]
                 btn = QPushButton(title)
                 btn.setObjectName("navBtn")
+                btn.setMinimumHeight(30)
                 btn.setCheckable(True)
                 btn.setToolTip(nav_tips[i])
                 btn.clicked.connect(lambda checked=False, idx=i: self._switch_page(idx))
@@ -301,29 +317,29 @@ class MainWindow(QMainWindow):
             if group_name != "系统":
                 tools_lay.addSpacing(2)
         self.sidebar_tools_panel.setVisible(False)
-        sb.addWidget(self.sidebar_tools_panel)
-        sb.addStretch(1)
+        body.addWidget(self.sidebar_tools_panel)
+        body.addStretch(1)
         self.recent_btn = QPushButton("最近文件")
         self.recent_btn.setObjectName("navBtn")
         self.recent_btn.setToolTip("最近打开的文件（最多 8 个），点击直接载入")
         self.recent_btn.clicked.connect(self._show_recent_menu)
-        sb.addWidget(self.recent_btn)
-        sb.addSpacing(4)
+        body.addWidget(self.recent_btn)
+        body.addSpacing(4)
         theme_caption = QLabel("界面主题")
         theme_caption.setObjectName("sectionTitle")
-        sb.addWidget(theme_caption)
+        body.addWidget(theme_caption)
         self.theme_combo = QComboBox()
         self.theme_combo.setToolTip("切换整套界面配色，选择会自动记住")
         for tname in THEME_NAMES:
             self.theme_combo.addItem(tname, tname)
             self.theme_combo.setItemData(self.theme_combo.count() - 1, THEMES[tname]["desc"], Qt.ItemDataRole.ToolTipRole)
         self.theme_combo.currentIndexChanged.connect(self._on_theme_changed)
-        sb.addWidget(self.theme_combo)
-        sb.addSpacing(8)
+        body.addWidget(self.theme_combo)
+        body.addSpacing(8)
         self.device_label = QLabel(device_summary())
         self.device_label.setObjectName("deviceLabel")
         self.device_label.setWordWrap(True)
-        sb.addWidget(self.device_label)
+        body.addWidget(self.device_label)
         shell.addWidget(self.sidebar)
 
         content_wrap = QWidget()
